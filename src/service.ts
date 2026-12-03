@@ -229,7 +229,9 @@ async function markRead(env: Env, row: MessageRow) {
 
 export async function getMessage(env: Env, principal: Principal | null, id: string) {
   const row = await loadMessage(env, principal, id, DETAIL_COLUMNS);
-  await markRead(env, row);
+  // Only the owner's reads count, so an admin looking at someone's mail doesn't hide it from their waits.
+  const box = await env.DB.prepare("SELECT owner FROM mailboxes WHERE id = ?").bind(row.mailbox_id).first<{ owner: string }>();
+  if (box?.owner === principal!.userId) await markRead(env, row);
   return messageDetail(row);
 }
 
