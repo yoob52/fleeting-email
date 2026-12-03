@@ -23,10 +23,12 @@ api.use("*", cors({ origin: "*", allowHeaders: ["Authorization", "Content-Type"]
 
 api.use("*", async (c, next) => {
   const principal = await auth.resolvePrincipal(c.env, c.req.raw);
-  // Cookie sessions only accept same-origin writes, so other sites cannot act on a signed-in browser.
-  if (principal?.via === "session" && !["GET", "HEAD", "OPTIONS"].includes(c.req.method)) {
+  // Browser writes (anything not using an API key) must be same-origin, so other sites can neither act
+  // on a signed-in browser nor sign it into another account. Cookie writes must also send Origin.
+  if (!c.req.header("Authorization") && !["GET", "HEAD", "OPTIONS"].includes(c.req.method)) {
     const origin = c.req.header("Origin");
-    if (!origin || new URL(origin).host !== new URL(c.req.url).host) throw new HttpError(403, "bad_origin", "Cross-origin request rejected");
+    const sameOrigin = origin ? URL.canParse(origin) && new URL(origin).host === new URL(c.req.url).host : principal?.via !== "session";
+    if (!sameOrigin) throw new HttpError(403, "bad_origin", "Cross-origin request rejected");
   }
   c.set("principal", principal);
   await next();
@@ -39,7 +41,7 @@ function sessionCookie(c: Context<AppEnv>, token: string, maxAge: number) {
 
 api.post("/auth/login", async (c) => {
   const input = await body<{ username?: string; password?: string }>(c);
-  const { token, user } = await auth.login(c.env, input.username ?? "", input.password ?? "");
+  const { token, user } = await auth.login(c.env, input.username ?? "", input.password ?? "", c.req.header("CF-Connecting-IP") ?? "");
   c.header("Set-Cookie", sessionCookie(c, token, auth.SESSION_TTL_MS / 1000));
   return c.json({ user });
 });

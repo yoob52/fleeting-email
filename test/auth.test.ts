@@ -39,6 +39,22 @@ describe("login", () => {
     expect((await call("/v1/auth/me", { cookie })).status).toBe(401);
   });
 
+  it("rejects cross-site login forms", async () => {
+    const res = await call("/v1/auth/login", { body: ADMIN, headers: { Origin: "https://evil.test" } });
+    expect(res.status).toBe(403);
+    expect(res.headers.get("Set-Cookie")).toBeNull();
+  });
+
+  it("locks out an account after repeated failed logins", async () => {
+    const admin = await login(ADMIN.username, ADMIN.password);
+    await createUser(admin, "lena");
+    for (let i = 0; i < 10; i++) {
+      expect((await call("/v1/auth/login", { body: { username: "lena", password: "wrong-" + i } })).status).toBe(401);
+    }
+    expect((await call("/v1/auth/login", { body: { username: "lena", password: "initial-pass-1" } })).status).toBe(429);
+    expect((await call("/v1/auth/login", { body: ADMIN })).status).toBe(200);
+  });
+
   it("rejects cross-origin writes made with a session cookie", async () => {
     const cookie = await login(ADMIN.username, ADMIN.password);
     const res = await call("/v1/mailboxes", { cookie, body: {}, headers: { Origin: "https://evil.test" } });
