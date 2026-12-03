@@ -20,7 +20,7 @@ Requires Node.js 20+.
 
 ```bash
 npm ci
-cp .dev.vars.example .dev.vars        # set API_KEYS (and optionally DOMAINS=mail.localhost)
+cp .dev.vars.example .dev.vars        # set ADMIN_USERNAME / ADMIN_PASSWORD (and optionally DOMAINS)
 npm run db:migrate:local
 npm run dev                           # http://localhost:8787
 ```
@@ -53,8 +53,8 @@ You need a Cloudflare account and a domain whose DNS is on Cloudflare (a subdoma
 3. In `wrangler.jsonc`, set `vars.DOMAINS` to your receiving domain(s), comma-separated.
 4. Set secrets:
    ```bash
-   npx wrangler secret put API_KEYS        # one or more keys, comma-separated, e.g. a long random string
-   npx wrangler secret put SITE_PASSWORD   # optional: require a password to create mailboxes in the web UI
+   npx wrangler secret put ADMIN_USERNAME  # administrator login name
+   npx wrangler secret put ADMIN_PASSWORD  # administrator password, a long random string
    ```
 5. `npm run deploy`
 6. In the Cloudflare dashboard → your domain → **Email** → **Email Routing**: enable it (this adds the MX/SPF records), then under **Routing rules** set the **Catch-all address** action to **Send to a Worker** → `fleeting-email`.
@@ -68,15 +68,32 @@ You need a Cloudflare account and a domain whose DNS is on Cloudflare (a subdoma
 | `DEFAULT_TTL_HOURS` | var | `24` | TTL when none is given |
 | `MAX_TTL_HOURS` | var | `72` | Upper bound for `ttl_hours` |
 | `MAX_MESSAGE_BYTES` | var | `1048576` | Larger messages are rejected |
-| `API_KEYS` | secret | — | Comma-separated API keys for `/v1` and `/mcp` |
-| `SITE_PASSWORD` | secret | — | If set, keyless (web UI) mailbox creation needs `X-Site-Password` |
+| `ADMIN_USERNAME` | secret | — | Administrator login name |
+| `ADMIN_PASSWORD` | secret | — | Administrator password |
 
-## Authentication
+## Users and authentication
 
-Every request uses `Authorization: Bearer <token>`, where the token is either:
+There is no public sign-up. The administrator signs in with `ADMIN_USERNAME` / `ADMIN_PASSWORD` and creates users with an initial password under **用户管理**; users can change their password in settings. The admin can reset passwords, disable or delete users (deleting a user also deletes their mailboxes, mail and API keys).
 
-- an **API key** from `API_KEYS`: can create mailboxes, list the mailboxes it created, and read their mail; or
-- a **mailbox token** (`fm_…`), returned once when a mailbox is created without an API key (the web UI does this): gives access to that one mailbox only.
+| Who | Sees |
+| --- | --- |
+| Admin | Every mailbox and message, plus user management |
+| User | Only the mailboxes they created (in the browser or with their API keys) and their mail |
+
+- **Browser**: `POST /v1/auth/login` sets an `HttpOnly`, `SameSite=Lax` session cookie (7 days, `Secure` over HTTPS). Browser writes must be same-origin. Failed logins are throttled (10 per IP / 30 per account per 15 minutes). After changing `ADMIN_PASSWORD`, end existing admin sessions with `wrangler d1 execute DB --remote --command "DELETE FROM sessions WHERE user_id = 'admin'"`.
+- **AI / scripts**: each user generates their own API keys on the **AI 接入** page (keys can only be managed from a signed-in browser) (`fmk_…`, shown once, stored hashed). Send `Authorization: Bearer <API key>`; the key acts as that user, for both `/v1` and `/mcp`. Disabling or deleting the user revokes the key at once.
+
+| Method | Path | Description |
+| --- | --- | --- |
+| POST | `/v1/auth/login` | `{"username","password"}` → `{user}` and session cookie |
+| POST | `/v1/auth/logout` | End the session |
+| GET | `/v1/auth/me` | `{user: {id, username, role}}` |
+| POST | `/v1/auth/password` | `{"current_password","new_password"}` (users only) |
+| GET / POST | `/v1/keys` | List / create your API keys. Body: `{"name"?}` → `{id, key, …}` |
+| DELETE | `/v1/keys/:id` | Revoke one of your API keys |
+| GET / POST | `/v1/admin/users` | Admin: list users / create `{"username","password"}` |
+| PATCH | `/v1/admin/users/:id` | Admin: `{"password"?, "disabled"?}`; ends the user's sessions |
+| DELETE | `/v1/admin/users/:id` | Admin: delete a user and their data |
 
 ## REST API
 
@@ -84,9 +101,9 @@ All responses are JSON; errors look like `{"error": {"code": "...", "message": "
 
 | Method | Path | Description |
 | --- | --- | --- |
-| GET | `/v1/config` | Public: domains, TTL limits, whether a site password is required |
-| POST | `/v1/mailboxes` | Create a mailbox. Body: `{"domain"?, "ttl_hours"?}` → `{id, address, token, expires_at, …}` |
-| GET | `/v1/mailboxes` | List the API key's live mailboxes with `message_count` / `unread_count` |
+| GET | `/v1/config` | Public: domains and TTL limits |
+| POST | `/v1/mailboxes` | Create a mailbox. Body: `{"domain"?, "ttl_hours"?}` → `{id, address, owner, expires_at, …}` |
+| GET | `/v1/mailboxes` | Live mailboxes you can see (all of them for the admin) with `owner`, `message_count`, `unread_count` |
 | GET | `/v1/mailboxes/:id` | One mailbox with counts |
 | DELETE | `/v1/mailboxes/:id` | Delete a mailbox and its messages |
 | GET | `/v1/mailboxes/:id/messages` | Message summaries, newest first. Query: `from`, `subject_contains`, `since`, `unread_only`, `limit` |

@@ -29,6 +29,6 @@
     "enabled": true
   }
   // Secrets (set with `wrangler secret put <NAME>`):
-  //   API_KEYS       comma-separated keys for the REST API and MCP server
-  //   SITE_PASSWORD  optional; when set, the web UI needs it to create mailboxes
+  //   ADMIN_USERNAME  login name of the administrator
+  //   ADMIN_PASSWORD  administrator password (use a long random string)
 }

@@ -1,4 +1,5 @@
 import { getConfig, type Env } from "./env";
+import { resolvePrincipal } from "./auth";
 import * as svc from "./service";
 import { HttpError } from "./util";
 
@@ -37,7 +38,7 @@ export const TOOLS = [
   {
     name: "list_mailboxes",
     title: "List mailboxes",
-    description: "List the live mailboxes created with this API key, with message counts.",
+    description: "List the live mailboxes this API key's user can access, with message counts.",
     inputSchema: { type: "object", properties: {} },
   },
   {
@@ -85,7 +86,7 @@ function requireString(args: Record<string, any>, name: string): string {
 async function callTool(env: Env, principal: svc.Principal, name: string, args: Record<string, any>): Promise<unknown> {
   switch (name) {
     case "create_mailbox": {
-      const { token: _token, ...mailbox } = await svc.createMailbox(env, principal, args, "api");
+      const mailbox = await svc.createMailbox(env, principal, args);
       return { mailbox_id: mailbox.id, ...mailbox };
     }
     case "list_mailboxes":
@@ -160,8 +161,8 @@ export async function handleMcp(request: Request, env: Env): Promise<Response> {
   const json = (data: unknown, status = 200, extra: Record<string, string> = {}) =>
     Response.json(data, { status, headers: { "Access-Control-Allow-Origin": "*", ...extra } });
 
-  const principal = await svc.resolvePrincipal(env, request.headers.get("Authorization"));
-  if (principal?.kind !== "key") {
+  const principal = await resolvePrincipal(env, request);
+  if (principal?.via !== "key") {
     return json(rpcError(null, -32001, "Unauthorized: send Authorization: Bearer <API key>"), 401, { "WWW-Authenticate": "Bearer" });
   }
 

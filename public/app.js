@@ -6,11 +6,12 @@ const store = {
   get(key, fallback) { try { const v = localStorage.getItem('fm.' + key); return v === null ? fallback : JSON.parse(v); } catch { return fallback; } },
   set(key, value) { try { localStorage.setItem('fm.' + key, JSON.stringify(value)); } catch {} },
 };
-const PAGES = { inbox: '收件箱', mailboxes: '我的邮箱', ai: 'AI 接入', settings: '偏好设置' };
+const PAGES = { inbox: '收件箱', mailboxes: '我的邮箱', ai: 'AI 接入', users: '用户管理', settings: '偏好设置' };
 const TTL_LABELS = { 1: '1 小时 · 短暂验证', 24: '24 小时 · 日常任务', 72: '3 天 · 多步骤流程' };
 
-let config = { domains: [], default_ttl_hours: 24, max_ttl_hours: 72, password_required: false };
-let mailboxes = store.get('mailboxes', []);
+let config = { domains: [], default_ttl_hours: 24, max_ttl_hours: 72 };
+let me = null, users = [], apiKeys = [], newKey = '', resetUserId = null;
+let mailboxes = [];
 let currentBoxId = store.get('current', null);
 let settings = { domain: '', ttl: 24, autoRefresh: true, detectOtp: true, ...store.get('settings', {}) };
 let messages = [];
@@ -20,20 +21,21 @@ let toastTimer, lastRefresh = 0, refreshing = false, rawCache = {};
 
 class ApiError extends Error { constructor(status, code, message) { super(message); this.status = status; this.code = code; } }
 
-async function api(path, { token, method = 'GET', body, headers = {}, raw = false } = {}) {
-  const h = { ...headers };
-  if (token) h.Authorization = 'Bearer ' + token;
+async function api(path, { method = 'GET', body, raw = false } = {}) {
+  const h = {};
   if (body !== undefined) h['Content-Type'] = 'application/json';
-  const res = await fetch('/v1' + path, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) });
+  const res = await fetch('/v1' + path, { method, headers: h, credentials: 'same-origin', body: body === undefined ? undefined : JSON.stringify(body) });
   if (raw && res.ok) return res.text();
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && me && !path.startsWith('/auth/')) { showLogin('登录已失效，请重新登录'); }
   if (!res.ok) throw new ApiError(res.status, data.error?.code || 'error', data.error?.message || res.statusText);
   return data;
 }
 
 const currentBox = () => mailboxes.find((b) => b.id === currentBoxId) || null;
 const isExpired = (b) => !b || Date.parse(b.expires_at) <= Date.now();
-const saveBoxes = () => { store.set('mailboxes', mailboxes); store.set('current', currentBoxId); };
+const saveBoxes = () => store.set('current', currentBoxId);
+const isAdmin = () => me?.role === 'admin';
 
 function forgetBox(id) {
   mailboxes = mailboxes.filter((b) => b.id !== id);
@@ -76,7 +78,8 @@ function navigate(page) {
   $('breadcrumb').textContent = PAGES[page];
   if (page === 'mailboxes') loadBoxes();
   if (page === 'inbox') autoSelectFirst();
-  if (page === 'ai') renderConnection();
+  if (page === 'ai') { renderConnection(); loadKeys(); }
+  if (page === 'users') { if (!isAdmin()) return navigate('inbox'); loadUsers(); }
   toggleSidebar(false);
   if (location.hash.slice(1) !== page) try { history.replaceState(null, '', '#' + page); } catch {}
   window.scrollTo({ top: 0, behavior: 'instant' });
@@ -145,7 +148,7 @@ async function refreshInbox(manual = true) {
   spinner.classList.add('loader');
   try {
     const before = new Set(messages.map((m) => m.id));
-    const data = await api(`/mailboxes/${box.id}/messages?limit=100`, { token: box.token });
+    const data = await api(`/mailboxes/${box.id}/messages?limit=100`);
     if (currentBoxId !== box.id) return;
     messages = data.messages;
     const fresh = messages.filter((m) => !before.has(m.id)).length;
@@ -173,7 +176,7 @@ async function selectMessage(id) {
   $('inboxSplit').classList.add('reading');
   if (details[id]) return;
   const box = currentBox();
-  try { details[id] = await api('/messages/' + id, { token: box.token }); if (selectedId === id) renderDetail(); }
+  try { details[id] = await api('/messages/' + id); if (selectedId === id) renderDetail(); }
   catch (err) { handleError(err, box); }
 }
 function backToList() { $('inboxSplit').classList.remove('reading'); }
@@ -182,7 +185,7 @@ function setBodyTab(tab) { bodyTab = tab; renderDetail(); if (tab === 'source') 
 async function loadRaw() {
   const id = selectedId; const box = currentBox();
   if (!id || rawCache[id] !== undefined) return;
-  try { rawCache[id] = await api(`/messages/${id}/raw`, { token: box.token, raw: true }); if (selectedId === id) renderDetail(); }
+  try { rawCache[id] = await api(`/messages/${id}/raw`, { raw: true }); if (selectedId === id) renderDetail(); }
   catch (err) { handleError(err, box); }
 }
 
@@ -217,7 +220,7 @@ async function deleteMessage() {
   $('deleteModal').close();
   if (!box || !id) return;
   try {
-    await api('/messages/' + id, { token: box.token, method: 'DELETE' });
+    await api('/messages/' + id, { method: 'DELETE' });
     messages = messages.filter((m) => m.id !== id); delete details[id];
     selectedId = null; backToList(); renderList(); renderDetail(); toast('邮件已删除');
   } catch (err) { handleError(err, box); }
@@ -235,8 +238,6 @@ function openCreate() {
   if (!config.domains.length) { toast('服务还没有配置收信域名'); return; }
   fillDomainSelect($('createDomain'), settings.domain || config.domains[0]);
   fillTtlSelect($('createTtl'), settings.ttl);
-  $('passwordField').hidden = !config.password_required;
-  $('createPassword').value = store.get('sitePassword', '');
   updateCreatePreview();
   $('createModal').showModal();
 }
@@ -246,22 +247,13 @@ $('createForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const submit = e.submitter || $('createForm').querySelector('[type=submit]');
   submit.disabled = true;
-  const password = $('createPassword').value;
   try {
-    const box = await api('/mailboxes', {
-      method: 'POST',
-      body: { domain: $('createDomain').value, ttl_hours: Number($('createTtl').value) },
-      headers: password ? { 'X-Site-Password': password } : {},
-    });
-    if (password) store.set('sitePassword', password);
-    mailboxes.unshift({ id: box.id, address: box.address, token: box.token, created_at: box.created_at, expires_at: box.expires_at });
+    const box = await api('/mailboxes', { method: 'POST', body: { domain: $('createDomain').value, ttl_hours: Number($('createTtl').value) } });
+    mailboxes.unshift(box);
     $('createModal').close();
     switchBox(box.id);
     toast('随机邮箱已创建');
-  } catch (err) {
-    if (err.code === 'password_required') { $('passwordField').hidden = false; $('createPassword').focus(); toast('访问密码不正确'); }
-    else handleError(err);
-  } finally { submit.disabled = false; }
+  } catch (err) { handleError(err); } finally { submit.disabled = false; }
 });
 
 function switchBox(id) {
@@ -277,34 +269,136 @@ function switchBox(id) {
 async function deleteBox(id) {
   const box = mailboxes.find((b) => b.id === id);
   if (!box || !confirm(`删除 ${box.address} 及其全部邮件？`)) return;
-  try { await api('/mailboxes/' + id, { token: box.token, method: 'DELETE' }); } catch (err) { if (err.code !== 'mailbox_not_found') { handleError(err, box); return; } }
+  try { await api('/mailboxes/' + id, { method: 'DELETE' }); } catch (err) { if (err.code !== 'mailbox_not_found') { handleError(err, box); return; } }
   forgetBox(id); renderAll(); loadBoxes(); toast('邮箱已删除');
 }
 
 let boxStats = {};
 async function loadBoxes() {
-  renderBoxes();
-  const results = await Promise.all(mailboxes.map((b) => api('/mailboxes/' + b.id, { token: b.token }).then((d) => [b.id, d]).catch((err) => [b.id, err])));
-  let changed = false;
-  for (const [id, r] of results) {
-    if (r instanceof ApiError && r.code === 'mailbox_not_found') { forgetBox(id); changed = true; }
-    else if (!(r instanceof Error)) boxStats[id] = r;
-  }
-  if (changed) renderAll();
-  renderBoxes();
+  try {
+    mailboxes = (await api('/mailboxes')).mailboxes;
+    boxStats = Object.fromEntries(mailboxes.map((b) => [b.id, b]));
+  } catch (err) { if (err.status !== 401) handleError(err); return; }
+  if (!currentBox()) { currentBoxId = mailboxes[0]?.id || null; saveBoxes(); messages = []; selectedId = null; renderList(); renderDetail(); }
+  renderAddress(); renderBoxes();
 }
 
 function renderBoxes() {
+  const admin = isAdmin();
+  $('boxesTitle').textContent = admin ? '全部邮箱' : '我的邮箱';
+  $('boxNotice').textContent = admin ? '管理员可以看到所有用户的邮箱和邮件；「归属」列显示创建者。' : '这里列出当前账号的全部邮箱，包括 AI 用你的 API Key 创建的邮箱。';
+  $('boxHead').innerHTML = `<tr><th>邮箱地址</th>${admin ? '<th>归属</th>' : ''}<th>来源</th><th>状态</th><th>邮件</th><th>到期时间</th><th></th></tr>`;
   $('statBoxes').innerHTML = mailboxes.filter((b) => !isExpired(b)).length + '<span>个</span>';
   $('statMails').innerHTML = mailboxes.reduce((n, b) => n + (boxStats[b.id]?.message_count || 0), 0) + '<span>封</span>';
   $('statTtl').innerHTML = esc(settings.ttl) + '<span>小时</span>';
   $('boxRows').innerHTML = mailboxes.length
-    ? mailboxes.map((b) => { const s = boxStats[b.id]; const expired = isExpired(b); return `<tr><td><div class="box-mail">${icon('mail')}<span class="mono">${esc(b.address)}</span>${b.id === currentBoxId ? '<span class="pill blue" style="font-size:8px">当前</span>' : ''}</div></td><td><span class="pill ${expired ? '' : 'green'}"><span class="dot" style="width:4px;height:4px"></span>${expired ? '已过期' : '可接收'}</span></td><td>${s ? s.message_count + ' 封' : '—'}</td><td class="muted">${esc(fullTime(b.expires_at))}</td><td><div class="box-actions"><button class="btn" onclick="switchBox('${esc(b.id)}')">打开收件箱${icon('chevron', 'icon')}</button><button class="icon-btn" title="删除邮箱" aria-label="删除邮箱" onclick="deleteBox('${esc(b.id)}')">${icon('trash')}</button></div></td></tr>`; }).join('')
-    : `<tr><td colspan="5" class="muted" style="text-align:center;padding:28px">还没有邮箱。<button class="btn" onclick="openCreate()">新建随机邮箱</button></td></tr>`;
+    ? mailboxes.map((b) => { const s = boxStats[b.id]; const expired = isExpired(b); return `<tr><td><div class="box-mail">${icon('mail')}<span class="mono">${esc(b.address)}</span>${b.id === currentBoxId ? '<span class="pill blue" style="font-size:8px">当前</span>' : ''}</div></td>${admin ? `<td>${esc(b.owner || '—')}</td>` : ''}<td><span class="pill">${b.source === 'api' ? 'API / AI' : '网页'}</span></td><td><span class="pill ${expired ? '' : 'green'}"><span class="dot" style="width:4px;height:4px"></span>${expired ? '已过期' : '可接收'}</span></td><td>${s ? s.message_count + ' 封' : '—'}</td><td class="muted">${esc(fullTime(b.expires_at))}</td><td><div class="box-actions"><button class="btn" onclick="switchBox('${esc(b.id)}')">打开收件箱${icon('chevron', 'icon')}</button><button class="icon-btn" title="删除邮箱" aria-label="删除邮箱" onclick="deleteBox('${esc(b.id)}')">${icon('trash')}</button></div></td></tr>`; }).join('')
+    : `<tr><td colspan="${admin ? 7 : 6}" class="muted" style="text-align:center;padding:28px">还没有邮箱。<button class="btn" onclick="openCreate()">新建随机邮箱</button></td></tr>`;
 }
 
-const apiKey = () => store.get('apiKey', '') || '<YOUR_API_KEY>';
-function saveApiKey(value) { store.set('apiKey', value.trim()); renderConnection(); }
+const apiKey = () => newKey || '<YOUR_API_KEY>';
+async function loadKeys() {
+  try { apiKeys = (await api('/keys')).keys; } catch (err) { if (err.status !== 401) handleError(err); return; }
+  renderKeys();
+}
+function renderKeys() {
+  $('keyList').innerHTML = apiKeys.length
+    ? apiKeys.map((k) => `<div class="key-row">${icon('key')}<div class="grow"><strong>${esc(k.name)}</strong><span class="mono tiny muted">${esc(k.prefix)}… · ${k.last_used_at ? '最近使用 ' + esc(timeAgo(k.last_used_at)) : '尚未使用'}</span></div><button class="icon-btn" title="吊销 API Key" aria-label="吊销 API Key" onclick="revokeKey('${esc(k.id)}')">${icon('trash')}</button></div>`).join('')
+    : '<div class="muted tiny" style="margin-bottom:8px">还没有 API Key，生成一个交给你的 Agent。</div>';
+}
+async function createKey() {
+  try {
+    const k = await api('/keys', { method: 'POST', body: { name: $('keyName').value } });
+    newKey = k.key; $('keyName').value = '';
+    $('newKeyValue').textContent = k.key; $('keyModal').showModal();
+    renderConnection(); loadKeys();
+  } catch (err) { handleError(err); }
+}
+async function revokeKey(id) {
+  const k = apiKeys.find((x) => x.id === id);
+  if (!k || !confirm(`吊销「${k.name}」？使用它的 Agent 将立即失去访问权限。`)) return;
+  try { await api('/keys/' + id, { method: 'DELETE' }); if (newKey.startsWith(k.prefix)) { newKey = ''; renderConnection(); } toast('API Key 已吊销'); loadKeys(); } catch (err) { handleError(err); }
+}
+
+async function loadUsers() {
+  if (!isAdmin()) return;
+  try { users = (await api('/admin/users')).users; } catch (err) { handleError(err); return; }
+  renderUsers();
+}
+function renderUsers() {
+  $('navUserCount').textContent = users.length;
+  $('statUsers').innerHTML = users.length + '<span>人</span>';
+  $('statDisabled').innerHTML = users.filter((u) => u.disabled).length + '<span>人</span>';
+  $('statUserBoxes').innerHTML = users.reduce((n, u) => n + u.mailbox_count, 0) + '<span>个</span>';
+  $('userRows').innerHTML = users.length
+    ? users.map((u) => `<tr><td><div class="box-mail">${icon('users')}<strong>${esc(u.username)}</strong></div></td><td><span class="pill ${u.disabled ? '' : 'green'}"><span class="dot" style="width:4px;height:4px"></span>${u.disabled ? '已停用' : '正常'}</span></td><td>${u.mailbox_count} 个</td><td>${u.key_count} 个</td><td class="muted">${u.last_login_at ? esc(fullTime(u.last_login_at)) : '从未登录'}</td><td><div class="box-actions"><button class="btn" onclick="openReset('${esc(u.id)}')">重置密码</button><button class="btn" onclick="toggleUser('${esc(u.id)}')">${u.disabled ? '启用' : '停用'}</button><button class="icon-btn" title="删除用户" aria-label="删除用户" onclick="removeUser('${esc(u.id)}')">${icon('trash')}</button></div></td></tr>`).join('')
+    : '<tr><td colspan="6" class="muted" style="text-align:center;padding:28px">还没有用户，在右侧创建第一个。</td></tr>';
+}
+$('userForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    const u = await api('/admin/users', { method: 'POST', body: { username: $('newUsername').value, password: $('newPassword').value } });
+    $('userForm').reset(); toast(`用户 ${u.username} 已创建`); loadUsers();
+  } catch (err) { handleError(err); }
+});
+function openReset(id) { const u = users.find((x) => x.id === id); if (!u) return; resetUserId = id; $('resetTitle').textContent = `重置 ${u.username} 的密码`; $('resetPassword').value = ''; $('resetModal').showModal(); }
+$('resetForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try { await api('/admin/users/' + resetUserId, { method: 'PATCH', body: { password: $('resetPassword').value } }); $('resetModal').close(); toast('密码已重置'); } catch (err) { handleError(err); }
+});
+async function toggleUser(id) {
+  const u = users.find((x) => x.id === id); if (!u) return;
+  try { await api('/admin/users/' + id, { method: 'PATCH', body: { disabled: !u.disabled } }); toast(u.disabled ? '用户已启用' : '用户已停用，其会话和 API Key 立即失效'); loadUsers(); } catch (err) { handleError(err); }
+}
+async function removeUser(id) {
+  const u = users.find((x) => x.id === id);
+  if (!u || !confirm(`删除用户 ${u.username}？其邮箱、邮件和 API Key 会一并删除。`)) return;
+  try { await api('/admin/users/' + id, { method: 'DELETE' }); toast('用户已删除'); loadUsers(); loadBoxes(); } catch (err) { handleError(err); }
+}
+
+$('passwordForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try { await api('/auth/password', { method: 'POST', body: { current_password: $('curPassword').value, new_password: $('nextPassword').value } }); $('passwordForm').reset(); toast('密码已修改'); } catch (err) { handleError(err); }
+});
+
+function showLogin(message = '') {
+  me = null; mailboxes = []; messages = []; details = {}; rawCache = {}; selectedId = null; newKey = '';
+  $('newKeyValue').textContent = ''; document.querySelectorAll('dialog[open]').forEach((d) => d.close()); backToList();
+  $('appView').hidden = true; $('loginView').hidden = false;
+  $('loginError').textContent = message; $('loginUser').focus();
+}
+$('loginForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const submit = $('loginForm').querySelector('[type=submit]');
+  submit.disabled = true; $('loginError').textContent = '';
+  try {
+    const { user } = await api('/auth/login', { method: 'POST', body: { username: $('loginUser').value, password: $('loginPass').value } });
+    $('loginPass').value = '';
+    enterApp(user);
+  } catch (err) { $('loginError').textContent = err instanceof ApiError ? err.message : '网络异常，请稍后重试'; } finally { submit.disabled = false; }
+});
+async function logout() {
+  try { await api('/auth/logout', { method: 'POST' }); } catch (err) { if (err.status !== 401) { toast('退出失败，请检查网络后重试'); return; } }
+  showLogin();
+}
+function enterApp(user) {
+  me = user;
+  if (store.get('user', null) !== user.id) { currentBoxId = null; store.set('user', user.id); saveBoxes(); }
+  $('loginView').hidden = true; $('appView').hidden = false;
+  $('profileAvatar').textContent = (user.username[0] || '?').toUpperCase();
+  $('profileName').innerHTML = esc(user.username) + (isAdmin() ? '<span class="pill blue role-pill">管理员</span>' : '');
+  $('profileHint').textContent = isAdmin() ? '可查看全部邮箱与邮件' : '只能看到自己的邮箱';
+  $('navUsers').hidden = !isAdmin();
+  $('adminPasswordNote').hidden = !isAdmin(); $('passwordFields').hidden = isAdmin();
+  document.querySelector('[data-nav="mailboxes"]').lastChild.previousSibling.textContent = isAdmin() ? '全部邮箱' : '我的邮箱';
+  PAGES.mailboxes = isAdmin() ? '全部邮箱' : '我的邮箱';
+  renderSettings(); renderAll(); renderConnection(); renderKeys();
+  let page = location.hash.slice(1) || 'inbox';
+  if (page === 'users' && !isAdmin()) page = 'inbox';
+  navigate(page);
+  loadBoxes().then(() => refreshInbox(false));
+  loadKeys(); loadUsers();
+}
 
 function connectionCode() {
   const origin = location.origin;
@@ -320,10 +414,8 @@ function renderConnection() {
     ? '将配置放入支持远程 MCP（Streamable HTTP）的客户端，Agent 即可使用 create_mailbox、wait_for_message 等工具。'
     : '所有接口都使用 Authorization: Bearer <API Key>；返回 JSON。';
   document.querySelectorAll('[data-connect]').forEach((b) => b.classList.toggle('active', b.dataset.connect === connectTab));
-  if (document.activeElement !== $('demoToken')) $('demoToken').value = store.get('apiKey', '');
 }
 function setConnect(type) { connectTab = type; renderConnection(); }
-function toggleToken() { const hide = $('demoToken').type === 'password'; $('demoToken').type = hide ? 'text' : 'password'; $('revealToken').textContent = hide ? '隐藏' : '显示'; }
 
 function toggleSetting(el) { el.setAttribute('aria-checked', el.getAttribute('aria-checked') === 'true' ? 'false' : 'true'); }
 function toggleTheme(force) {
@@ -351,15 +443,10 @@ async function boot() {
   } catch { $('statusBadge').innerHTML = '<span class="dot"></span>服务不可用'; }
   if (!config.domains.includes(settings.domain)) settings.domain = config.domains[0] || '';
   if (settings.ttl > config.max_ttl_hours) settings.ttl = config.default_ttl_hours;
-  mailboxes = mailboxes.filter((b) => !isExpired(b));
-  if (!currentBox()) currentBoxId = mailboxes[0]?.id || null;
-  saveBoxes();
-  renderSettings(); renderAll(); renderConnection();
-  navigate(location.hash.slice(1) || 'inbox');
-  refreshInbox(false);
+  try { enterApp((await api('/auth/me')).user); } catch { showLogin(); }
 }
 
-window.addEventListener('hashchange', () => navigate(location.hash.slice(1) || 'inbox'));
+window.addEventListener('hashchange', () => { if (me) navigate(location.hash.slice(1) || 'inbox'); });
 document.addEventListener('keydown', (e) => {
   if (e.key === '/' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName) && !document.querySelector('dialog[open]')) { e.preventDefault(); navigate('inbox'); backToList(); $('mailSearch').focus(); }
   if (e.key === 'Escape') toggleSidebar(false);
@@ -369,6 +456,6 @@ setInterval(() => {
   updateExpiry();
   const box = currentBox();
   if (box && isExpired(box) && messages.length) { messages = []; selectedId = null; renderList(); renderDetail(); }
-  if (settings.autoRefresh && !document.hidden && Date.now() - lastRefresh > 10000) refreshInbox(false);
+  if (me && settings.autoRefresh && !document.hidden && Date.now() - lastRefresh > 10000) refreshInbox(false);
 }, 1000);
 boot();

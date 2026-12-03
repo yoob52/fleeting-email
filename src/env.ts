@@ -5,8 +5,8 @@ export interface Env {
   DEFAULT_TTL_HOURS?: string;
   MAX_TTL_HOURS?: string;
   MAX_MESSAGE_BYTES?: string;
-  API_KEYS?: string;
-  SITE_PASSWORD?: string;
+  ADMIN_USERNAME?: string;
+  ADMIN_PASSWORD?: string;
 }
 
 export interface Config {

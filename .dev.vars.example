@@ -1,1 +1,3 @@
-API_KEYS=dev_key_change_me
+ADMIN_USERNAME=admin
+ADMIN_PASSWORD=change-me-please
+DOMAINS=mail.localhost
