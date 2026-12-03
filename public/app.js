@@ -362,7 +362,8 @@ $('passwordForm').addEventListener('submit', async (e) => {
 });
 
 function showLogin(message = '') {
-  me = null; mailboxes = []; messages = []; details = {}; selectedId = null; newKey = '';
+  me = null; mailboxes = []; messages = []; details = {}; rawCache = {}; selectedId = null; newKey = '';
+  $('newKeyValue').textContent = ''; document.querySelectorAll('dialog[open]').forEach((d) => d.close()); backToList();
   $('appView').hidden = true; $('loginView').hidden = false;
   $('loginError').textContent = message; $('loginUser').focus();
 }
@@ -377,7 +378,7 @@ $('loginForm').addEventListener('submit', async (e) => {
   } catch (err) { $('loginError').textContent = err instanceof ApiError ? err.message : '网络异常，请稍后重试'; } finally { submit.disabled = false; }
 });
 async function logout() {
-  try { await api('/auth/logout', { method: 'POST' }); } catch {}
+  try { await api('/auth/logout', { method: 'POST' }); } catch (err) { if (err.status !== 401) { toast('退出失败，请检查网络后重试'); return; } }
   showLogin();
 }
 function enterApp(user) {
