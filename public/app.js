@@ -75,6 +75,7 @@ function navigate(page) {
   document.querySelectorAll('[data-nav]').forEach((n) => { n.classList.toggle('active', n.dataset.nav === page); n.setAttribute('aria-current', n.dataset.nav === page ? 'page' : 'false'); });
   $('breadcrumb').textContent = PAGES[page];
   if (page === 'mailboxes') loadBoxes();
+  if (page === 'inbox') autoSelectFirst();
   if (page === 'ai') renderConnection();
   toggleSidebar(false);
   if (location.hash.slice(1) !== page) try { history.replaceState(null, '', '#' + page); } catch {}
@@ -150,12 +151,18 @@ async function refreshInbox(manual = true) {
     const fresh = messages.filter((m) => !before.has(m.id)).length;
     lastRefresh = Date.now();
     $('listFooter').textContent = '刚刚刷新 · 外部图片与脚本默认不加载';
-    if (!selectedId && messages[0] && window.matchMedia('(min-width: 900px)').matches) selectMessage(messages[0].id);
-    else renderList();
+    if (!autoSelectFirst()) renderList();
     if (manual) toast(fresh ? `收到 ${fresh} 封新邮件` : '已刷新');
     else if (fresh && before.size) toast(`收到 ${fresh} 封新邮件`);
   } catch (err) { if (manual || err.code === 'mailbox_not_found') handleError(err, box); }
   finally { refreshing = false; spinner.classList.remove('loader'); }
+}
+
+function autoSelectFirst() {
+  const visible = !$('page-inbox').hidden && document.visibilityState === 'visible';
+  if (selectedId || !messages[0] || !visible || !window.matchMedia('(min-width: 900px)').matches) return false;
+  selectMessage(messages[0].id);
+  return true;
 }
 
 async function selectMessage(id) {
