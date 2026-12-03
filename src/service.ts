@@ -1,13 +1,14 @@
 import { getConfig, type Env } from "./env";
-import { HttpError, randomString, randomToken, sha256Hex, sleep, timingSafeEqual } from "./util";
+import { ADMIN_ID, requireAuth, type Principal } from "./auth";
+import { HttpError, randomString, sleep } from "./util";
 
-export type Principal = { kind: "key"; owner: string } | { kind: "token"; tokenHash: string };
+export type { Principal };
 
 interface MailboxRow {
   id: string;
   address: string;
-  token_hash: string;
-  owner: string | null;
+  owner: string;
+  owner_name?: string | null;
   source: string;
   created_at: number;
   expires_at: number;
@@ -43,6 +44,7 @@ export function mailboxView(row: MailboxRow) {
   return {
     id: row.id,
     address: row.address,
+    owner: row.owner_name ?? null,
     source: row.source,
     created_at: iso(row.created_at),
     expires_at: iso(row.expires_at),
@@ -74,33 +76,16 @@ export function messageDetail(row: MessageRow) {
   return { ...messageSummary(row), text: row.text, html: row.html };
 }
 
-/** Resolves the bearer token of a request to an API key owner or a mailbox token. */
-export async function resolvePrincipal(env: Env, authorization: string | null | undefined): Promise<Principal | null> {
-  const match = authorization?.match(/^Bearer\s+(\S+)$/i);
-  if (!match) return null;
-  const token = match[1];
-  const keys = (env.API_KEYS || "")
-    .split(",")
-    .map((k) => k.trim())
-    .filter(Boolean);
-  if (keys.some((k) => timingSafeEqual(k, token))) {
-    return { kind: "key", owner: "key:" + (await sha256Hex(token)).slice(0, 16) };
-  }
-  return { kind: "token", tokenHash: await sha256Hex(token) };
-}
-
-function canAccess(row: MailboxRow, principal: Principal | null): boolean {
-  if (!principal) return false;
-  if (principal.kind === "key") return row.owner === principal.owner;
-  return timingSafeEqual(row.token_hash, principal.tokenHash);
+function canAccess(row: MailboxRow, principal: Principal): boolean {
+  return principal.role === "admin" || row.owner === principal.userId;
 }
 
 async function loadMailbox(env: Env, principal: Principal | null, id: string): Promise<MailboxRow> {
-  if (!principal) throw new HttpError(401, "unauthorized", "Missing or invalid Authorization header");
+  const p = requireAuth(principal);
   const row = await env.DB.prepare("SELECT * FROM mailboxes WHERE id = ? AND expires_at > ?")
     .bind(id, Date.now())
     .first<MailboxRow>();
-  if (!row || !canAccess(row, principal)) throw new HttpError(404, "mailbox_not_found", "Mailbox not found or expired");
+  if (!row || !canAccess(row, p)) throw new HttpError(404, "mailbox_not_found", "Mailbox not found or expired");
   return row;
 }
 
@@ -109,7 +94,8 @@ export interface CreateMailboxInput {
   ttl_hours?: number;
 }
 
-export async function createMailbox(env: Env, principal: Principal | null, input: CreateMailboxInput, source: string) {
+export async function createMailbox(env: Env, principal: Principal | null, input: CreateMailboxInput) {
+  const p = requireAuth(principal);
   const config = getConfig(env);
   if (!config.domains.length) throw new HttpError(500, "no_domain", "No receiving domain is configured");
   const domain = (input.domain || config.domains[0]).toLowerCase();
@@ -118,9 +104,8 @@ export async function createMailbox(env: Env, principal: Principal | null, input
   if (!Number.isFinite(ttl) || ttl <= 0 || ttl > config.maxTtlHours) {
     throw new HttpError(400, "invalid_ttl", `ttl_hours must be between 0 and ${config.maxTtlHours}`);
   }
-  const owner = principal?.kind === "key" ? principal.owner : null;
-  const token = randomToken("fm_");
-  const tokenHash = await sha256Hex(token);
+  const owner = p.userId;
+  const source = p.via === "key" ? "api" : "web";
   const now = Date.now();
   const expires = now + Math.round(ttl * 3600_000);
   for (let attempt = 0; attempt < 5; attempt++) {
@@ -128,18 +113,18 @@ export async function createMailbox(env: Env, principal: Principal | null, input
     const row: MailboxRow = {
       id: "mb_" + randomString(16),
       address: `${word}.${randomString(4)}@${domain}`,
-      token_hash: tokenHash,
       owner,
+      owner_name: p.username,
       source,
       created_at: now,
       expires_at: expires,
     };
     const result = await env.DB.prepare(
-      "INSERT OR IGNORE INTO mailboxes (id, address, token_hash, owner, source, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      "INSERT OR IGNORE INTO mailboxes (id, address, owner, source, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
     )
-      .bind(row.id, row.address, row.token_hash, row.owner, row.source, row.created_at, row.expires_at)
+      .bind(row.id, row.address, row.owner, row.source, row.created_at, row.expires_at)
       .run();
-    if (result.meta.changes) return { ...mailboxView(row), token };
+    if (result.meta.changes) return mailboxView(row);
   }
   throw new HttpError(503, "address_collision", "Could not allocate a unique address, try again");
 }
@@ -147,19 +132,26 @@ export async function createMailbox(env: Env, principal: Principal | null, input
 const COUNTS = `(SELECT COUNT(*) FROM messages m WHERE m.mailbox_id = mailboxes.id) AS message_count,
   (SELECT COUNT(*) FROM messages m WHERE m.mailbox_id = mailboxes.id AND m.read_at IS NULL) AS unread_count`;
 
+const OWNER_NAME = "COALESCE(users.username, CASE WHEN mailboxes.owner = ? THEN ? END) AS owner_name";
+const WITH_OWNER = "FROM mailboxes LEFT JOIN users ON users.id = mailboxes.owner";
+
+/** Live mailboxes the principal can see: all of them for the admin, otherwise the user's own. */
 export async function listMailboxes(env: Env, principal: Principal | null) {
-  if (principal?.kind !== "key") throw new HttpError(401, "unauthorized", "Listing mailboxes requires an API key");
+  const p = requireAuth(principal);
+  const scope = p.role === "admin" ? "" : "AND mailboxes.owner = ?";
   const { results } = await env.DB.prepare(
-    `SELECT *, ${COUNTS} FROM mailboxes WHERE owner = ? AND expires_at > ? ORDER BY created_at DESC LIMIT 200`,
+    `SELECT mailboxes.*, ${OWNER_NAME}, ${COUNTS} ${WITH_OWNER} WHERE mailboxes.expires_at > ? ${scope} ORDER BY mailboxes.created_at DESC LIMIT 500`,
   )
-    .bind(principal.owner, Date.now())
+    .bind(ADMIN_ID, env.ADMIN_USERNAME?.trim().toLowerCase() ?? null, Date.now(), ...(p.role === "admin" ? [] : [p.userId]))
     .all<MailboxRow>();
   return results.map(mailboxView);
 }
 
 export async function getMailbox(env: Env, principal: Principal | null, id: string) {
   await loadMailbox(env, principal, id);
-  const row = await env.DB.prepare(`SELECT *, ${COUNTS} FROM mailboxes WHERE id = ?`).bind(id).first<MailboxRow>();
+  const row = await env.DB.prepare(`SELECT mailboxes.*, ${OWNER_NAME}, ${COUNTS} ${WITH_OWNER} WHERE mailboxes.id = ?`)
+    .bind(ADMIN_ID, env.ADMIN_USERNAME?.trim().toLowerCase() ?? null, id)
+    .first<MailboxRow>();
   return mailboxView(row!);
 }
 
@@ -288,6 +280,7 @@ export async function cleanupExpired(env: Env, now = Date.now()) {
   const [messages, mailboxes] = await env.DB.batch([
     env.DB.prepare("DELETE FROM messages WHERE mailbox_id IN (SELECT id FROM mailboxes WHERE expires_at <= ?)").bind(now),
     env.DB.prepare("DELETE FROM mailboxes WHERE expires_at <= ?").bind(now),
+    env.DB.prepare("DELETE FROM sessions WHERE expires_at <= ?").bind(now),
   ]);
   return { messages: messages.meta.changes, mailboxes: mailboxes.meta.changes };
 }

@@ -16,7 +16,7 @@ describe("mailboxes", () => {
   it("creates a random mailbox on a configured domain", async () => {
     const box = await createBox(KEY, { domain: "alt.test", ttl_hours: 1 });
     expect(box.address).toMatch(/^[a-z]+\.[a-z0-9]{4}@alt\.test$/);
-    expect(box.token).toMatch(/^fm_/);
+    expect(box.owner).toBe("alice");
     const ttl = Date.parse(box.expires_at) - Date.now();
     expect(ttl).toBeGreaterThan(3500_000);
     expect(ttl).toBeLessThanOrEqual(3600_000);
@@ -38,17 +38,10 @@ describe("mailboxes", () => {
     expect((await call(`/v1/mailboxes/${theirs.id}`, { token: KEY })).status).toBe(404);
   });
 
-  it("requires an API key to list mailboxes", async () => {
+  it("requires authentication", async () => {
     expect((await call("/v1/mailboxes")).status).toBe(401);
     expect((await call("/v1/mailboxes", { token: "wrong" })).status).toBe(401);
-  });
-
-  it("lets the web UI create a mailbox and use its token", async () => {
-    const box = await createBox(null);
-    const res = await call(`/v1/mailboxes/${box.id}`, { token: box.token });
-    expect(await res.json()).toMatchObject({ id: box.id, source: "web", message_count: 0 });
-    expect((await call(`/v1/mailboxes/${box.id}`)).status).toBe(401);
-    expect((await call(`/v1/mailboxes/${box.id}`, { token: "fm_wrong" })).status).toBe(404);
+    expect((await call("/v1/mailboxes", { body: {} })).status).toBe(401);
   });
 
   it("deletes a mailbox with its messages", async () => {
@@ -58,20 +51,6 @@ describe("mailboxes", () => {
     expect((await call(`/v1/mailboxes/${box.id}`, { token: KEY })).status).toBe(404);
     const left = await env.DB.prepare("SELECT COUNT(*) AS n FROM messages WHERE mailbox_id = ?").bind(box.id).first<{ n: number }>();
     expect(left!.n).toBe(0);
-  });
-});
-
-describe("site password", () => {
-  it("is required for keyless creation when configured", async () => {
-    const original = env.SITE_PASSWORD;
-    env.SITE_PASSWORD = "s3cret";
-    try {
-      expect((await call("/v1/mailboxes", { body: {} })).status).toBe(401);
-      expect((await call("/v1/mailboxes", { body: {}, headers: { "X-Site-Password": "s3cret" } })).status).toBe(201);
-      expect((await call("/v1/mailboxes", { token: KEY, body: {} })).status).toBe(201);
-    } finally {
-      env.SITE_PASSWORD = original;
-    }
   });
 });
 
@@ -91,7 +70,7 @@ describe("receiving and reading mail", () => {
     expect(list.messages).toHaveLength(1);
     expect(list.messages[0]).toMatchObject({ id, subject: "Your login code", otp: "482916", read: false, from: { address: "login@linear.test", name: "Linear" } });
 
-    const msg = (await (await call(`/v1/messages/${id}`, { token: box.token })).json()) as any;
+    const msg = (await (await call(`/v1/messages/${id}`, { token: KEY })).json()) as any;
     expect(msg.text).toContain("482916");
     expect(msg.html).toContain("<b>482916</b>");
     expect(msg.read).toBe(true);

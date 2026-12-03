@@ -1,8 +1,9 @@
 import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
 import { getConfig, type Env } from "./env";
+import * as auth from "./auth";
 import * as svc from "./service";
-import { HttpError, timingSafeEqual } from "./util";
+import { HttpError } from "./util";
 
 type AppEnv = { Bindings: Env; Variables: { principal: svc.Principal | null } };
 
@@ -18,11 +19,66 @@ async function body<T>(c: Context<AppEnv>): Promise<T> {
 
 export const api = new Hono<AppEnv>();
 
-api.use("*", cors({ origin: "*", allowHeaders: ["Authorization", "Content-Type", "X-Site-Password"], maxAge: 86400 }));
+api.use("*", cors({ origin: "*", allowHeaders: ["Authorization", "Content-Type"], maxAge: 86400 }));
 
 api.use("*", async (c, next) => {
-  c.set("principal", await svc.resolvePrincipal(c.env, c.req.header("Authorization")));
+  const principal = await auth.resolvePrincipal(c.env, c.req.raw);
+  // Cookie sessions only accept same-origin writes, so other sites cannot act on a signed-in browser.
+  if (principal?.via === "session" && !["GET", "HEAD", "OPTIONS"].includes(c.req.method)) {
+    const origin = c.req.header("Origin");
+    if (!origin || new URL(origin).host !== new URL(c.req.url).host) throw new HttpError(403, "bad_origin", "Cross-origin request rejected");
+  }
+  c.set("principal", principal);
   await next();
+});
+
+function sessionCookie(c: Context<AppEnv>, token: string, maxAge: number) {
+  const secure = new URL(c.req.url).protocol === "https:" ? "; Secure" : "";
+  return `${auth.SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`;
+}
+
+api.post("/auth/login", async (c) => {
+  const input = await body<{ username?: string; password?: string }>(c);
+  const { token, user } = await auth.login(c.env, input.username ?? "", input.password ?? "");
+  c.header("Set-Cookie", sessionCookie(c, token, auth.SESSION_TTL_MS / 1000));
+  return c.json({ user });
+});
+
+api.post("/auth/logout", async (c) => {
+  await auth.logout(c.env, c.get("principal"));
+  c.header("Set-Cookie", sessionCookie(c, "", 0));
+  return c.json({ ok: true });
+});
+
+api.get("/auth/me", (c) => c.json({ user: auth.userView(auth.requireAuth(c.get("principal"))) }));
+
+api.post("/auth/password", async (c) => {
+  const input = await body<{ current_password?: string; new_password?: string }>(c);
+  return c.json(await auth.changePassword(c.env, auth.requireAuth(c.get("principal")), input.current_password ?? "", input.new_password ?? ""));
+});
+
+api.get("/keys", async (c) => c.json({ keys: await auth.listKeys(c.env, auth.requireAuth(c.get("principal"))) }));
+api.post("/keys", async (c) => {
+  const input = await body<{ name?: string }>(c);
+  return c.json(await auth.createKey(c.env, auth.requireAuth(c.get("principal")), input.name), 201);
+});
+api.delete("/keys/:id", async (c) => c.json(await auth.deleteKey(c.env, auth.requireAuth(c.get("principal")), c.req.param("id"))));
+
+api.get("/admin/users", async (c) => {
+  auth.requireAdmin(c.get("principal"));
+  return c.json({ users: await auth.listUsers(c.env) });
+});
+api.post("/admin/users", async (c) => {
+  auth.requireAdmin(c.get("principal"));
+  return c.json(await auth.createUser(c.env, await body(c)), 201);
+});
+api.patch("/admin/users/:id", async (c) => {
+  auth.requireAdmin(c.get("principal"));
+  return c.json(await auth.updateUser(c.env, c.req.param("id"), await body(c)));
+});
+api.delete("/admin/users/:id", async (c) => {
+  auth.requireAdmin(c.get("principal"));
+  return c.json(await auth.deleteUser(c.env, c.req.param("id")));
 });
 
 api.get("/config", (c) => {
@@ -31,20 +87,13 @@ api.get("/config", (c) => {
     domains: config.domains,
     default_ttl_hours: config.defaultTtlHours,
     max_ttl_hours: config.maxTtlHours,
-    password_required: Boolean(c.env.SITE_PASSWORD),
-    api_enabled: Boolean((c.env.API_KEYS || "").trim()),
+    admin_configured: auth.adminConfigured(c.env),
   });
 });
 
 api.post("/mailboxes", async (c) => {
-  const principal = c.get("principal");
-  const isKey = principal?.kind === "key";
-  if (!isKey && c.env.SITE_PASSWORD) {
-    const given = c.req.header("X-Site-Password") || "";
-    if (!timingSafeEqual(given, c.env.SITE_PASSWORD)) throw new HttpError(401, "password_required", "Site password is missing or wrong");
-  }
   const input = await body<svc.CreateMailboxInput>(c);
-  return c.json(await svc.createMailbox(c.env, principal, input, isKey ? "api" : "web"), 201);
+  return c.json(await svc.createMailbox(c.env, c.get("principal"), input), 201);
 });
 
 api.get("/mailboxes", async (c) => c.json({ mailboxes: await svc.listMailboxes(c.env, c.get("principal")) }));

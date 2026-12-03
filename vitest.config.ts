@@ -10,7 +10,8 @@ export default defineConfig(async () => {
         miniflare: {
           bindings: {
             TEST_MIGRATIONS: migrations,
-            API_KEYS: "test_key_one,test_key_two",
+            ADMIN_USERNAME: "admin",
+            ADMIN_PASSWORD: "admin-pass-123",
             DOMAINS: "mail.test,alt.test",
           },
         },
