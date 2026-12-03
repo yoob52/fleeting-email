@@ -107,16 +107,17 @@ export function requireAdmin(principal: Principal | null): Principal {
 
 export const userView = (p: Principal) => ({ id: p.userId, username: p.username, role: p.role });
 
-export const LOGIN_MAX_FAILURES = 10;
+// Per client IP the limit is tight; per account it is looser so one attacker cannot easily lock its owner out.
+const LOGIN_MAX_FAILURES = { ip: 10, user: 30 };
 const LOGIN_WINDOW_MS = 15 * 60_000;
 
 /** Counts failed logins per username and per client IP; both are locked out for a window after too many. */
 async function checkLoginThrottle(env: Env, keys: string[]) {
   const placeholders = keys.map(() => "?").join(", ");
-  const row = await env.DB.prepare(`SELECT MAX(failures) AS n FROM login_failures WHERE key IN (${placeholders}) AND window_start > ?`)
+  const { results } = await env.DB.prepare(`SELECT key, failures FROM login_failures WHERE key IN (${placeholders}) AND window_start > ?`)
     .bind(...keys, Date.now() - LOGIN_WINDOW_MS)
-    .first<{ n: number | null }>();
-  if ((row?.n ?? 0) >= LOGIN_MAX_FAILURES) throw new HttpError(429, "too_many_attempts", "登录失败次数过多，请 15 分钟后再试");
+    .all<{ key: string; failures: number }>();
+  if (results.some((r) => r.failures >= LOGIN_MAX_FAILURES[r.key.startsWith("ip:") ? "ip" : "user"])) throw new HttpError(429, "too_many_attempts", "登录失败次数过多，请 15 分钟后再试");
 }
 
 async function recordLoginFailure(env: Env, keys: string[]) {
