@@ -281,6 +281,7 @@ export async function cleanupExpired(env: Env, now = Date.now()) {
     env.DB.prepare("DELETE FROM messages WHERE mailbox_id IN (SELECT id FROM mailboxes WHERE expires_at <= ?)").bind(now),
     env.DB.prepare("DELETE FROM mailboxes WHERE expires_at <= ?").bind(now),
     env.DB.prepare("DELETE FROM sessions WHERE expires_at <= ?").bind(now),
+    env.DB.prepare("DELETE FROM login_failures WHERE window_start <= ?").bind(now - 86400_000),
   ]);
   return { messages: messages.meta.changes, mailboxes: mailboxes.meta.changes };
 }

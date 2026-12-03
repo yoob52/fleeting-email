@@ -30,5 +30,11 @@ CREATE TABLE IF NOT EXISTS api_keys (
 
 CREATE INDEX IF NOT EXISTS idx_api_keys_user ON api_keys (user_id);
 
+CREATE TABLE IF NOT EXISTS login_failures (
+  key TEXT PRIMARY KEY,
+  failures INTEGER NOT NULL,
+  window_start INTEGER NOT NULL
+);
+
 -- Mailboxes from before accounts existed (anonymous or legacy API keys) now belong to the admin.
 UPDATE mailboxes SET owner = 'admin' WHERE owner IS NULL OR owner LIKE 'key:%';

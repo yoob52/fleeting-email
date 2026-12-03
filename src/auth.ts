@@ -107,9 +107,37 @@ export function requireAdmin(principal: Principal | null): Principal {
 
 export const userView = (p: Principal) => ({ id: p.userId, username: p.username, role: p.role });
 
-export async function login(env: Env, username: string, password: string) {
+export const LOGIN_MAX_FAILURES = 10;
+const LOGIN_WINDOW_MS = 15 * 60_000;
+
+/** Counts failed logins per username and per client IP; both are locked out for a window after too many. */
+async function checkLoginThrottle(env: Env, keys: string[]) {
+  const placeholders = keys.map(() => "?").join(", ");
+  const row = await env.DB.prepare(`SELECT MAX(failures) AS n FROM login_failures WHERE key IN (${placeholders}) AND window_start > ?`)
+    .bind(...keys, Date.now() - LOGIN_WINDOW_MS)
+    .first<{ n: number | null }>();
+  if ((row?.n ?? 0) >= LOGIN_MAX_FAILURES) throw new HttpError(429, "too_many_attempts", "登录失败次数过多，请 15 分钟后再试");
+}
+
+async function recordLoginFailure(env: Env, keys: string[]) {
+  const now = Date.now();
+  await env.DB.batch(
+    keys.map((key) =>
+      env.DB.prepare(
+        `INSERT INTO login_failures (key, failures, window_start) VALUES (?, 1, ?)
+         ON CONFLICT (key) DO UPDATE SET
+           failures = CASE WHEN window_start > ? THEN failures + 1 ELSE 1 END,
+           window_start = CASE WHEN window_start > ? THEN window_start ELSE excluded.window_start END`,
+      ).bind(key, now, now - LOGIN_WINDOW_MS, now - LOGIN_WINDOW_MS),
+    ),
+  );
+}
+
+export async function login(env: Env, username: string, password: string, ip = "") {
   const name = String(username || "").trim().toLowerCase();
   const pass = String(password || "");
+  const throttleKeys = ["user:" + name, ...(ip ? ["ip:" + ip] : [])];
+  await checkLoginThrottle(env, throttleKeys);
   let userId: string | null = null;
   if (adminConfigured(env) && timingSafeEqual(name, adminName(env))) {
     if (timingSafeEqual(pass, env.ADMIN_PASSWORD!)) userId = ADMIN_ID;
@@ -120,7 +148,11 @@ export async function login(env: Env, username: string, password: string) {
       await env.DB.prepare("UPDATE users SET last_login_at = ? WHERE id = ?").bind(Date.now(), user.id).run();
     }
   }
-  if (!userId) throw new HttpError(401, "invalid_credentials", "用户名或密码不正确");
+  if (!userId) {
+    await recordLoginFailure(env, throttleKeys);
+    throw new HttpError(401, "invalid_credentials", "用户名或密码不正确");
+  }
+  await env.DB.prepare("DELETE FROM login_failures WHERE key = ?").bind("user:" + name).run();
   const token = randomToken("fms_", 32);
   const now = Date.now();
   await env.DB.prepare("INSERT INTO sessions (id, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)")
