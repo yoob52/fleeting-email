@@ -102,6 +102,7 @@ export function requireAuth(principal: Principal | null): Principal {
 export function requireAdmin(principal: Principal | null): Principal {
   const p = requireAuth(principal);
   if (p.role !== "admin") throw new HttpError(403, "forbidden", "Administrator only");
+  if (p.via !== "session") throw new HttpError(403, "session_required", "User management requires a browser session");
   return p;
 }
 

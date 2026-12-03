@@ -53,6 +53,13 @@ describe("login", () => {
     expect(list.messages).toEqual([expect.objectContaining({ id, read: false })]);
   });
 
+  it("keeps user management out of reach of API keys", async () => {
+    const admin = await login(ADMIN.username, ADMIN.password);
+    const { key } = (await (await call("/v1/keys", { cookie: admin, body: { name: "admin agent" } })).json()) as any;
+    expect((await call("/v1/admin/users", { token: key })).status).toBe(403);
+    expect((await call("/v1/admin/users", { token: key, body: { username: "mallory", password: "initial-pass-1" } })).status).toBe(403);
+  });
+
   it("rejects cross-site login forms", async () => {
     const res = await call("/v1/auth/login", { body: ADMIN, headers: { Origin: "https://evil.test" } });
     expect(res.status).toBe(403);
