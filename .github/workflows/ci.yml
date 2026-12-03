@@ -1,0 +1,21 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      # actions/checkout cannot fetch from SHA-256 repositories yet; git clone detects the object format.
+      - name: Checkout
+        env:
+          REF: ${{ github.head_ref || github.ref_name }}
+          TOKEN: ${{ github.token }}
+        run: git clone --depth 1 --branch "$REF" "https://x-access-token:${TOKEN}@github.com/${{ github.repository }}.git" .
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check
