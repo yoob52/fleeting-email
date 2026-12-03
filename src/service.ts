@@ -257,7 +257,7 @@ export const MAX_WAIT_SECONDS = 60;
  * `since` is omitted. Returns it as read, or null on timeout.
  */
 export async function waitForMessage(env: Env, principal: Principal | null, mailboxId: string, input: WaitInput, pollMs = 2000) {
-  await loadMailbox(env, principal, mailboxId);
+  const box = await loadMailbox(env, principal, mailboxId);
   const timeout = Math.min(Math.max(Number(input.timeout_seconds ?? 30) || 0, 0), MAX_WAIT_SECONDS);
   const filter: MessageFilter = { ...input, unread_only: input.since === undefined || input.since === "" ? true : input.unread_only };
   const { sql, params } = filterSql(filter);
@@ -269,7 +269,7 @@ export async function waitForMessage(env: Env, principal: Principal | null, mail
       .bind(mailboxId, ...params)
       .first<MessageRow>();
     if (row) {
-      await markRead(env, row);
+      if (box.owner === principal!.userId) await markRead(env, row);
       return { message: messageDetail(row), timed_out: false };
     }
     const left = deadline - Date.now();
