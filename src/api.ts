@@ -59,12 +59,18 @@ api.post("/auth/password", async (c) => {
   return c.json(await auth.changePassword(c.env, auth.requireAuth(c.get("principal")), input.current_password ?? "", input.new_password ?? ""));
 });
 
-api.get("/keys", async (c) => c.json({ keys: await auth.listKeys(c.env, auth.requireAuth(c.get("principal"))) }));
+// API keys are managed from a signed-in browser only, so a leaked key cannot mint replacements for itself.
+const keyOwner = (c: Context<AppEnv>) => {
+  const p = auth.requireAuth(c.get("principal"));
+  if (p.via !== "session") throw new HttpError(403, "session_required", "Manage API keys from the web UI");
+  return p;
+};
+api.get("/keys", async (c) => c.json({ keys: await auth.listKeys(c.env, keyOwner(c)) }));
 api.post("/keys", async (c) => {
   const input = await body<{ name?: string }>(c);
-  return c.json(await auth.createKey(c.env, auth.requireAuth(c.get("principal")), input.name), 201);
+  return c.json(await auth.createKey(c.env, keyOwner(c), input.name), 201);
 });
-api.delete("/keys/:id", async (c) => c.json(await auth.deleteKey(c.env, auth.requireAuth(c.get("principal")), c.req.param("id"))));
+api.delete("/keys/:id", async (c) => c.json(await auth.deleteKey(c.env, keyOwner(c), c.req.param("id"))));
 
 api.get("/admin/users", async (c) => {
   auth.requireAdmin(c.get("principal"));
