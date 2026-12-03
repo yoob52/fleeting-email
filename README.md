@@ -80,8 +80,8 @@ There is no public sign-up. The administrator signs in with `ADMIN_USERNAME` / `
 | Admin | Every mailbox and message, plus user management |
 | User | Only the mailboxes they created (in the browser or with their API keys) and their mail |
 
-- **Browser**: `POST /v1/auth/login` sets an `HttpOnly`, `SameSite=Lax` session cookie (7 days, `Secure` over HTTPS). Writes made with the cookie must be same-origin.
-- **AI / scripts**: each user generates their own API keys on the **AI 接入** page (`fmk_…`, shown once, stored hashed). Send `Authorization: Bearer <API key>`; the key acts as that user, for both `/v1` and `/mcp`. Disabling or deleting the user revokes the key at once.
+- **Browser**: `POST /v1/auth/login` sets an `HttpOnly`, `SameSite=Lax` session cookie (7 days, `Secure` over HTTPS). Browser writes must be same-origin. Failed logins are throttled (10 per IP / 30 per account per 15 minutes). After changing `ADMIN_PASSWORD`, end existing admin sessions with `wrangler d1 execute DB --remote --command "DELETE FROM sessions WHERE user_id = 'admin'"`.
+- **AI / scripts**: each user generates their own API keys on the **AI 接入** page (keys can only be managed from a signed-in browser) (`fmk_…`, shown once, stored hashed). Send `Authorization: Bearer <API key>`; the key acts as that user, for both `/v1` and `/mcp`. Disabling or deleting the user revokes the key at once.
 
 | Method | Path | Description |
 | --- | --- | --- |

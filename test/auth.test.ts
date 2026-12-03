@@ -39,6 +39,20 @@ describe("login", () => {
     expect((await call("/v1/auth/me", { cookie })).status).toBe(401);
   });
 
+  it("only lets a signed-in browser manage API keys", async () => {
+    expect((await call("/v1/keys", { token: KEY, body: {} })).status).toBe(403);
+    expect((await call("/v1/keys", { token: KEY })).status).toBe(403);
+  });
+
+  it("does not mark a user's mail read when the admin opens it", async () => {
+    const box = await createBox(KEY);
+    const { id } = await deliver({ to: box.address, text: "hi" });
+    const admin = await login(ADMIN.username, ADMIN.password);
+    expect((await call(`/v1/messages/${id}`, { cookie: admin })).status).toBe(200);
+    const list = (await (await call(`/v1/mailboxes/${box.id}/messages`, { token: KEY })).json()) as any;
+    expect(list.messages).toEqual([expect.objectContaining({ id, read: false })]);
+  });
+
   it("rejects cross-site login forms", async () => {
     const res = await call("/v1/auth/login", { body: ADMIN, headers: { Origin: "https://evil.test" } });
     expect(res.status).toBe(403);
@@ -48,7 +62,7 @@ describe("login", () => {
   it("locks out an account after repeated failed logins", async () => {
     const admin = await login(ADMIN.username, ADMIN.password);
     await createUser(admin, "lena");
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 30; i++) {
       expect((await call("/v1/auth/login", { body: { username: "lena", password: "wrong-" + i } })).status).toBe(401);
     }
     expect((await call("/v1/auth/login", { body: { username: "lena", password: "initial-pass-1" } })).status).toBe(429);
