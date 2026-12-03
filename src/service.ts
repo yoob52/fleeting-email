@@ -120,7 +120,7 @@ export async function createMailbox(env: Env, principal: Principal | null, input
       expires_at: expires,
     };
     const result = await env.DB.prepare(
-      "INSERT OR IGNORE INTO mailboxes (id, address, owner, source, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
+      "INSERT OR IGNORE INTO mailboxes (id, address, token_hash, owner, source, created_at, expires_at) VALUES (?, ?, '', ?, ?, ?, ?)",
     )
       .bind(row.id, row.address, row.owner, row.source, row.created_at, row.expires_at)
       .run();
