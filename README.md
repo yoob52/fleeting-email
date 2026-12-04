@@ -52,14 +52,14 @@ You need a Cloudflare account and a domain whose DNS is on Cloudflare (a subdoma
 3. Create the database and put the printed `database_id` into `wrangler.production.jsonc` (`d1_databases[0].database_id`); set `vars.DOMAINS` there to your receiving domain(s), comma-separated. Then apply the migrations:
    ```bash
    npx wrangler d1 create fleeting-email
-   npm run db:migrate:prod
+   npm run db:migrate:remote
    ```
 4. Set secrets:
    ```bash
    npx wrangler secret put ADMIN_USERNAME -c wrangler.production.jsonc  # administrator login name
    npx wrangler secret put ADMIN_PASSWORD -c wrangler.production.jsonc  # administrator password, a long random string
    ```
-5. `npm run deploy:prod`
+5. `npm run deploy`
 6. In the Cloudflare dashboard → your domain → **Email** → **Email Routing**: enable it (this adds the MX/SPF records), then under **Routing rules** set the **Catch-all address** action to **Send to a Worker** → `fleeting-email`.
 7. Optional: add a custom domain for the Worker (Workers → fleeting-email → Settings → Domains & Routes), e.g. `inbox.example.com`.
 
