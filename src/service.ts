@@ -92,6 +92,45 @@ async function loadMailbox(env: Env, principal: Principal | null, id: string): P
 export interface CreateMailboxInput {
   domain?: string;
   ttl_hours?: number;
+  local_part?: string;
+}
+
+const LOCAL_PART = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/;
+const MAX_LOCAL_PART = 32;
+const MAX_PREFIX = 20;
+
+function normalizeLocalPart(value: unknown, field: string, max: number): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string") throw new HttpError(400, `invalid_${field}`, `${field} must be a string`);
+  const v = value.trim().toLowerCase();
+  if (!v) return null;
+  if (v.length > max || !LOCAL_PART.test(v) || v.includes("..")) {
+    throw new HttpError(
+      400,
+      `invalid_${field}`,
+      `${field} must be 1-${max} characters of a-z, 0-9, ".", "_" or "-", starting and ending with a letter or digit`,
+    );
+  }
+  return v;
+}
+
+export async function getSettings(env: Env, principal: Principal | null) {
+  const p = requireAuth(principal);
+  const row = await env.DB.prepare("SELECT mailbox_prefix FROM user_settings WHERE user_id = ?")
+    .bind(p.userId)
+    .first<{ mailbox_prefix: string | null }>();
+  return { mailbox_prefix: row?.mailbox_prefix ?? null };
+}
+
+export async function updateSettings(env: Env, principal: Principal | null, input: { mailbox_prefix?: string | null }) {
+  const p = requireAuth(principal);
+  const prefix = normalizeLocalPart(input.mailbox_prefix, "mailbox_prefix", MAX_PREFIX);
+  await env.DB.prepare(
+    "INSERT INTO user_settings (user_id, mailbox_prefix) VALUES (?, ?) ON CONFLICT (user_id) DO UPDATE SET mailbox_prefix = excluded.mailbox_prefix",
+  )
+    .bind(p.userId, prefix)
+    .run();
+  return { mailbox_prefix: prefix };
 }
 
 export async function createMailbox(env: Env, principal: Principal | null, input: CreateMailboxInput) {
@@ -108,11 +147,10 @@ export async function createMailbox(env: Env, principal: Principal | null, input
   const source = p.via === "key" ? "api" : "web";
   const now = Date.now();
   const expires = now + Math.round(ttl * 3600_000);
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const word = WORDS[crypto.getRandomValues(new Uint8Array(1))[0] % WORDS.length];
+  const insert = async (address: string) => {
     const row: MailboxRow = {
       id: "mb_" + randomString(16),
-      address: `${word}.${randomString(4)}@${domain}`,
+      address,
       owner,
       owner_name: p.username,
       source,
@@ -124,7 +162,27 @@ export async function createMailbox(env: Env, principal: Principal | null, input
     )
       .bind(row.id, row.address, row.owner, row.source, row.created_at, row.expires_at)
       .run();
-    if (result.meta.changes) return mailboxView(row);
+    return result.meta.changes ? mailboxView(row) : null;
+  };
+
+  const { mailbox_prefix } = await getSettings(env, p);
+  const localPart = normalizeLocalPart(input.local_part, "local_part", MAX_LOCAL_PART);
+  if (localPart) {
+    const address = `${mailbox_prefix ? mailbox_prefix + "." : ""}${localPart}@${domain}`;
+    // An expired mailbox keeps its address until the cleanup cron runs; free it now.
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM messages WHERE mailbox_id IN (SELECT id FROM mailboxes WHERE address = ? AND expires_at <= ?)").bind(address, now),
+      env.DB.prepare("DELETE FROM mailboxes WHERE address = ? AND expires_at <= ?").bind(address, now),
+    ]);
+    const box = await insert(address);
+    if (!box) throw new HttpError(409, "address_taken", `${address} is already in use, choose another local_part`);
+    return box;
+  }
+
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const word = WORDS[crypto.getRandomValues(new Uint8Array(1))[0] % WORDS.length];
+    const box = await insert(`${mailbox_prefix ? mailbox_prefix + "." : ""}${word}.${randomString(4)}@${domain}`);
+    if (box) return box;
   }
   throw new HttpError(503, "address_collision", "Could not allocate a unique address, try again");
 }

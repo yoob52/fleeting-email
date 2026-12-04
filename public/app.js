@@ -13,6 +13,7 @@ let config = { domains: [], default_ttl_hours: 24, max_ttl_hours: 72 };
 let me = null, users = [], apiKeys = [], newKey = '', resetUserId = null;
 let mailboxes = [];
 let currentBoxId = store.get('current', null);
+let mailboxPrefix = null;
 let settings = { domain: '', ttl: 24, autoRefresh: true, detectOtp: true, ...store.get('settings', {}) };
 let messages = [];
 let details = {};
@@ -100,7 +101,7 @@ function renderAddress() {
   const box = currentBox();
   $('navBoxes').textContent = mailboxes.length;
   if (!box) {
-    $('currentAddress').innerHTML = '<span class="domain">还没有邮箱，点击「新建随机邮箱」</span>';
+    $('currentAddress').innerHTML = '<span class="domain">还没有邮箱，点击「新建邮箱」</span>';
   } else {
     const [local, domain] = box.address.split('@');
     $('currentAddress').innerHTML = esc(local) + `<span class="domain">@${esc(domain)}</span>`;
@@ -137,7 +138,7 @@ function renderList() {
   const box = currentBox();
   $('mailItems').innerHTML = rows.length
     ? rows.map((m) => `<button class="mail-item ${m.id === selectedId ? 'selected' : ''}" onclick="selectMessage('${esc(m.id)}')" aria-label="${esc(senderOf(m) + '：' + m.subject)}" aria-pressed="${m.id === selectedId}"><div class="mail-meta"><span class="mail-sender">${!m.read ? '<span class="unread-dot"></span>' : ''}${esc(senderOf(m))}</span><span class="mail-time" title="${esc(fullTime(m.received_at))}">${esc(timeAgo(m.received_at))}</span></div><div class="mail-subject">${esc(m.subject || '（无主题）')}</div><div class="mail-preview">${esc(m.preview)}</div>${m.otp && settings.detectOtp ? '<span class="mail-mini-tag">验证码</span>' : ''}</button>`).join('')
-    : `<div class="empty">${icon(messages.length ? 'search' : 'inbox')}<h3>${messages.length ? '没有找到符合条件的邮件' : box ? '邮箱就绪，静候来信。' : '先创建一个邮箱'}</h3><p>${messages.length ? '换个关键词或筛选条件试试。' : box ? '复制上方地址去注册，邮件到达后会自动出现在这里。' : '地址随机生成，到期自动清理。'}</p>${box ? '' : '<button class="btn primary" onclick="openCreate()">新建随机邮箱</button>'}</div>`;
+    : `<div class="empty">${icon(messages.length ? 'search' : 'inbox')}<h3>${messages.length ? '没有找到符合条件的邮件' : box ? '邮箱就绪，静候来信。' : '先创建一个邮箱'}</h3><p>${messages.length ? '换个关键词或筛选条件试试。' : box ? '复制上方地址去注册，邮件到达后会自动出现在这里。' : '地址随机生成，到期自动清理。'}</p>${box ? '' : '<button class="btn primary" onclick="openCreate()">新建邮箱</button>'}</div>`;
 }
 
 async function refreshInbox(manual = true) {
@@ -238,22 +239,34 @@ function openCreate() {
   if (!config.domains.length) { toast('服务还没有配置收信域名'); return; }
   fillDomainSelect($('createDomain'), settings.domain || config.domains[0]);
   fillTtlSelect($('createTtl'), settings.ttl);
+  $('createLocal').value = '';
+  $('createLocal').placeholder = mailboxPrefix ? `接在 ${mailboxPrefix}. 后面，留空则随机` : '留空则随机生成';
   updateCreatePreview();
   $('createModal').showModal();
 }
-function updateCreatePreview() { $('newAddressPreview').textContent = '随机前缀@' + $('createDomain').value; }
+function updateCreatePreview() {
+  const local = $('createLocal').value.trim().toLowerCase();
+  $('newAddressPreview').textContent = (mailboxPrefix ? mailboxPrefix + '.' : '') + (local || '随机名') + '@' + $('createDomain').value;
+}
+const PREFIX_RULE = '前缀只能用小写字母、数字和 . _ -，且首尾为字母或数字';
 
 $('createForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const submit = e.submitter || $('createForm').querySelector('[type=submit]');
   submit.disabled = true;
   try {
-    const box = await api('/mailboxes', { method: 'POST', body: { domain: $('createDomain').value, ttl_hours: Number($('createTtl').value) } });
+    const local = $('createLocal').value.trim();
+    const body = { domain: $('createDomain').value, ttl_hours: Number($('createTtl').value), ...(local ? { local_part: local } : {}) };
+    const box = await api('/mailboxes', { method: 'POST', body });
     mailboxes.unshift(box);
     $('createModal').close();
     switchBox(box.id);
-    toast('随机邮箱已创建');
-  } catch (err) { handleError(err); } finally { submit.disabled = false; }
+    toast(local ? '邮箱已创建' : '随机邮箱已创建');
+  } catch (err) {
+    if (err instanceof ApiError && err.code === 'address_taken') toast('这个地址已被占用，换一个前缀试试');
+    else if (err instanceof ApiError && err.code === 'invalid_local_part') toast(PREFIX_RULE);
+    else handleError(err);
+  } finally { submit.disabled = false; }
 });
 
 function switchBox(id) {
@@ -293,7 +306,7 @@ function renderBoxes() {
   $('statTtl').innerHTML = esc(settings.ttl) + '<span>小时</span>';
   $('boxRows').innerHTML = mailboxes.length
     ? mailboxes.map((b) => { const s = boxStats[b.id]; const expired = isExpired(b); return `<tr><td><div class="box-mail">${icon('mail')}<span class="mono">${esc(b.address)}</span>${b.id === currentBoxId ? '<span class="pill blue" style="font-size:8px">当前</span>' : ''}</div></td>${admin ? `<td>${esc(b.owner || '—')}</td>` : ''}<td><span class="pill">${b.source === 'api' ? 'API / AI' : '网页'}</span></td><td><span class="pill ${expired ? '' : 'green'}"><span class="dot" style="width:4px;height:4px"></span>${expired ? '已过期' : '可接收'}</span></td><td>${s ? s.message_count + ' 封' : '—'}</td><td class="muted">${esc(fullTime(b.expires_at))}</td><td><div class="box-actions"><button class="btn" onclick="switchBox('${esc(b.id)}')">打开收件箱${icon('chevron', 'icon')}</button><button class="icon-btn" title="删除邮箱" aria-label="删除邮箱" onclick="deleteBox('${esc(b.id)}')">${icon('trash')}</button></div></td></tr>`; }).join('')
-    : `<tr><td colspan="${admin ? 7 : 6}" class="muted" style="text-align:center;padding:28px">还没有邮箱。<button class="btn" onclick="openCreate()">新建随机邮箱</button></td></tr>`;
+    : `<tr><td colspan="${admin ? 7 : 6}" class="muted" style="text-align:center;padding:28px">还没有邮箱。<button class="btn" onclick="openCreate()">新建邮箱</button></td></tr>`;
 }
 
 const apiKey = () => newKey || '<YOUR_API_KEY>';
@@ -392,7 +405,9 @@ function enterApp(user) {
   $('adminPasswordNote').hidden = !isAdmin(); $('passwordFields').hidden = isAdmin();
   document.querySelector('[data-nav="mailboxes"]').lastChild.previousSibling.textContent = isAdmin() ? '全部邮箱' : '我的邮箱';
   PAGES.mailboxes = isAdmin() ? '全部邮箱' : '我的邮箱';
+  mailboxPrefix = null;
   renderSettings(); renderAll(); renderConnection(); renderKeys();
+  api('/settings').then((r) => { if (me === user) { mailboxPrefix = r.mailbox_prefix; renderSettings(); } }).catch(() => {});
   let page = location.hash.slice(1) || 'inbox';
   if (page === 'users' && !isAdmin()) page = 'inbox';
   navigate(page);
@@ -425,10 +440,17 @@ function toggleTheme(force) {
 function renderSettings() {
   fillDomainSelect($('defaultDomain'), settings.domain || config.domains[0]);
   fillTtlSelect($('defaultTtl'), settings.ttl);
+  $('fixedPrefix').value = mailboxPrefix || '';
   $('autoRefresh').setAttribute('aria-checked', String(settings.autoRefresh));
   $('detectOtp').setAttribute('aria-checked', String(settings.detectOtp));
 }
-function saveSettings() {
+async function saveSettings() {
+  const prefix = $('fixedPrefix').value.trim().toLowerCase();
+  if (prefix !== (mailboxPrefix || '')) {
+    try { mailboxPrefix = (await api('/settings', { method: 'PUT', body: { mailbox_prefix: prefix || null } })).mailbox_prefix; }
+    catch (err) { if (err instanceof ApiError && err.code === 'invalid_mailbox_prefix') toast(PREFIX_RULE); else handleError(err); return; }
+    $('fixedPrefix').value = mailboxPrefix || '';
+  }
   settings = { domain: $('defaultDomain').value, ttl: Number($('defaultTtl').value), autoRefresh: $('autoRefresh').getAttribute('aria-checked') === 'true', detectOtp: $('detectOtp').getAttribute('aria-checked') === 'true' };
   store.set('settings', settings); renderList(); renderDetail(); updateExpiry(); toast('偏好已保存');
 }

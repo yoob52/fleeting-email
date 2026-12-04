@@ -99,6 +99,12 @@ api.get("/config", (c) => {
   });
 });
 
+api.get("/settings", async (c) => c.json(await svc.getSettings(c.env, c.get("principal"))));
+api.put("/settings", async (c) => {
+  const input = await body<{ mailbox_prefix?: string | null }>(c);
+  return c.json(await svc.updateSettings(c.env, c.get("principal"), input));
+});
+
 api.post("/mailboxes", async (c) => {
   const input = await body<svc.CreateMailboxInput>(c);
   return c.json(await svc.createMailbox(c.env, c.get("principal"), input), 201);
