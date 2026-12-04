@@ -264,6 +264,7 @@ export async function deleteUser(env: Env, id: string) {
     env.DB.prepare("DELETE FROM mailboxes WHERE owner = ?").bind(id),
     env.DB.prepare("DELETE FROM api_keys WHERE user_id = ?").bind(id),
     env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(id),
+    env.DB.prepare("DELETE FROM user_settings WHERE user_id = ?").bind(id),
     env.DB.prepare("DELETE FROM users WHERE id = ?").bind(id),
   ]);
   return { deleted: true };
