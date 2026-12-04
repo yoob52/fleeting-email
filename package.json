@@ -9,7 +9,9 @@
     "dev": "wrangler dev",
     "db:migrate:local": "wrangler d1 migrations apply fleeting-email --local",
     "db:migrate:remote": "wrangler d1 migrations apply fleeting-email --remote",
+    "db:migrate:prod": "wrangler d1 migrations apply DB --remote -c wrangler.production.jsonc",
     "deploy": "wrangler deploy",
+    "deploy:prod": "wrangler deploy -c wrangler.production.jsonc",
     "typecheck": "tsc -p .",
     "test": "vitest run",
     "check": "tsc -p . && vitest run && wrangler deploy --dry-run --outdir .wrangler/dry-run"

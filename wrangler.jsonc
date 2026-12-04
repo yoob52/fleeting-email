@@ -12,7 +12,6 @@
     {
       "binding": "DB",
       "database_name": "fleeting-email",
-      "database_id": "fd8ec038-3ee3-4c20-abeb-827ccd073471",
       "migrations_dir": "migrations"
     }
   ],
@@ -21,7 +20,7 @@
   },
   "vars": {
     // Comma-separated list of domains routed to this Worker by Email Routing.
-    "DOMAINS": "mail.3352378.xyz",
+    "DOMAINS": "inbox.example.com",
     "DEFAULT_TTL_HOURS": "24",
     "MAX_TTL_HOURS": "72",
     "MAX_MESSAGE_BYTES": "1048576"

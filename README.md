@@ -45,18 +45,21 @@ npm run check        # typecheck + tests + wrangler dry-run build
 You need a Cloudflare account and a domain whose DNS is on Cloudflare (a subdomain such as `mail.example.com` works and keeps Email Routing off your main domain).
 
 1. `npx wrangler login`
-2. Create the database and copy the printed `database_id` into `wrangler.jsonc` (`d1_databases[0].database_id`):
+2. Keep your real settings out of git: copy the template into the gitignored `wrangler.production.jsonc` and edit only that copy.
+   ```bash
+   cp wrangler.jsonc wrangler.production.jsonc
+   ```
+3. Create the database and put the printed `database_id` into `wrangler.production.jsonc` (`d1_databases[0].database_id`); set `vars.DOMAINS` there to your receiving domain(s), comma-separated. Then apply the migrations:
    ```bash
    npx wrangler d1 create fleeting-email
-   npm run db:migrate:remote
+   npm run db:migrate:prod
    ```
-3. In `wrangler.jsonc`, set `vars.DOMAINS` to your receiving domain(s), comma-separated.
 4. Set secrets:
    ```bash
-   npx wrangler secret put ADMIN_USERNAME  # administrator login name
-   npx wrangler secret put ADMIN_PASSWORD  # administrator password, a long random string
+   npx wrangler secret put ADMIN_USERNAME -c wrangler.production.jsonc  # administrator login name
+   npx wrangler secret put ADMIN_PASSWORD -c wrangler.production.jsonc  # administrator password, a long random string
    ```
-5. `npm run deploy`
+5. `npm run deploy:prod`
 6. In the Cloudflare dashboard → your domain → **Email** → **Email Routing**: enable it (this adds the MX/SPF records), then under **Routing rules** set the **Catch-all address** action to **Send to a Worker** → `fleeting-email`.
 7. Optional: add a custom domain for the Worker (Workers → fleeting-email → Settings → Domains & Routes), e.g. `inbox.example.com`.
 
