@@ -28,7 +28,7 @@ export function call(
 export async function createBox(token: string = KEY, body: unknown = {}) {
   const res = await call("/v1/mailboxes", { token, body });
   if (res.status !== 201) throw new Error(`create failed: ${res.status} ${await res.text()}`);
-  return (await res.json()) as { id: string; address: string; owner: string | null; expires_at: string };
+  return (await res.json()) as { id: string; address: string; owner: string | null; expires_at: string | null; permanent: boolean };
 }
 
 /** Signs in and returns the session cookie to pass as `cookie`. */

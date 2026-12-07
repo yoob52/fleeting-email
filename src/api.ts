@@ -133,6 +133,17 @@ api.post("/mailboxes/:id/wait", async (c) => {
   return c.json(await svc.waitForMessage(c.env, c.get("principal"), c.req.param("id"), input));
 });
 
+api.get("/messages", async (c) => {
+  const q = c.req.query();
+  const messages = await svc.listAllMessages(
+    c.env,
+    c.get("principal"),
+    { mailbox_id: q.mailbox_id, from: q.from, subject_contains: q.subject_contains, since: q.since, unread_only: q.unread_only === "true" },
+    Number(q.limit) || 50,
+  );
+  return c.json({ messages });
+});
+
 api.get("/messages/:id", async (c) => c.json(await svc.getMessage(c.env, c.get("principal"), c.req.param("id"))));
 
 api.get("/messages/:id/raw", async (c) => {

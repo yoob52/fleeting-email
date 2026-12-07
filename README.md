@@ -119,13 +119,14 @@ All responses are JSON; errors look like `{"error": {"code": "...", "message": "
 | Method | Path | Description |
 | --- | --- | --- |
 | GET | `/v1/config` | Public: domains and TTL limits |
-| POST | `/v1/mailboxes` | Create a mailbox. Body: `{"domain"?, "ttl_hours"?, "local_part"?}` → `{id, address, owner, expires_at, …}`. Without `local_part` the name is random (`breeze.qpm1`); a fixed prefix from settings goes first (`liu.shop` / `liu.breeze.qpm1`); 409 `address_taken` if in use |
+| POST | `/v1/mailboxes` | Create a mailbox. Body: `{"domain"?, "ttl_hours"?, "permanent"?, "local_part"?}` → `{id, address, owner, expires_at, permanent, …}`. `permanent: true` makes a long-term mailbox that is never cleaned up (`expires_at` is `null`). Without `local_part` the name is random (`breeze.qpm1`); a fixed prefix from settings goes first (`liu.shop` / `liu.breeze.qpm1`); 409 `address_taken` if in use |
 | GET / PUT | `/v1/settings` | Your account settings: `{"mailbox_prefix": string \| null}` |
 | GET | `/v1/mailboxes` | Live mailboxes you can see (all of them for the admin) with `owner`, `message_count`, `unread_count` |
 | GET | `/v1/mailboxes/:id` | One mailbox with counts |
 | DELETE | `/v1/mailboxes/:id` | Delete a mailbox and its messages |
 | GET | `/v1/mailboxes/:id/messages` | Message summaries, newest first. Query: `from`, `subject_contains`, `since`, `unread_only`, `limit` |
 | POST | `/v1/mailboxes/:id/wait` | Long-poll for a message. Body: `{"timeout_seconds"? (≤60), "from"?, "subject_contains"?, "since"?}` → `{message, timed_out}` |
+| GET | `/v1/messages` | Message summaries across all of your live mailboxes (every mailbox for the admin), newest first, each with `mailbox_id` and `to`. Query: `mailbox_id`, `from`, `subject_contains`, `since`, `unread_only`, `limit` |
 | GET | `/v1/messages/:id` | Full message: `text`, `html`, `otp`, sender, … (marks it read) |
 | GET | `/v1/messages/:id/raw` | Original RFC 822 source |
 | DELETE | `/v1/messages/:id` | Delete a message |
@@ -145,7 +146,7 @@ curl -s -X POST $BASE/v1/mailboxes/$ID/wait -H "Authorization: Bearer $KEY" -H '
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `create_mailbox` | `domain?`, `ttl_hours?` | `mailbox_id`, `address`, `expires_at` |
+| `create_mailbox` | `domain?`, `ttl_hours?`, `permanent?`, `local_part?` | `mailbox_id`, `address`, `expires_at` |
 | `list_mailboxes` | — | live mailboxes for the key |
 | `list_messages` | `mailbox_id`, `from?`, `subject_contains?`, `since?`, `unread_only?`, `limit?` | message summaries |
 | `get_message` | `message_id` | full message with `text`, `html`, `otp` |

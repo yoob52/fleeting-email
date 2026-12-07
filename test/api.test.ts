@@ -17,7 +17,7 @@ describe("mailboxes", () => {
     const box = await createBox(KEY, { domain: "alt.test", ttl_hours: 1 });
     expect(box.address).toMatch(/^[a-z]+\.[a-z0-9]{4}@alt\.test$/);
     expect(box.owner).toBe("alice");
-    const ttl = Date.parse(box.expires_at) - Date.now();
+    const ttl = Date.parse(box.expires_at!) - Date.now();
     expect(ttl).toBeGreaterThan(3500_000);
     expect(ttl).toBeLessThanOrEqual(3600_000);
   });

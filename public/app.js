@@ -7,12 +7,12 @@ const store = {
   set(key, value) { try { localStorage.setItem('fm.' + key, JSON.stringify(value)); } catch {} },
 };
 const PAGES = { inbox: '收件箱', mailboxes: '我的邮箱', ai: 'AI 接入', users: '用户管理', settings: '偏好设置' };
-const TTL_LABELS = { 1: '1 小时 · 短暂验证', 24: '24 小时 · 日常任务', 72: '3 天 · 多步骤流程' };
+const TTL_LABELS = { 1: '1 小时 · 短暂验证', 24: '24 小时 · 日常任务', 72: '3 天 · 多步骤流程', permanent: '长期 · 不自动清理' };
 
 let config = { domains: [], default_ttl_hours: 24, max_ttl_hours: 72 };
 let me = null, users = [], apiKeys = [], newKey = '', resetUserId = null;
 let mailboxes = [];
-let currentBoxId = store.get('current', null);
+let currentBoxId = null; // set only while the inbox is filtered to one mailbox
 let mailboxPrefix = null;
 let settings = { domain: '', ttl: 24, autoRefresh: true, detectOtp: true, ...store.get('settings', {}) };
 let messages = [];
@@ -34,14 +34,12 @@ async function api(path, { method = 'GET', body, raw = false } = {}) {
 }
 
 const currentBox = () => mailboxes.find((b) => b.id === currentBoxId) || null;
-const isExpired = (b) => !b || Date.parse(b.expires_at) <= Date.now();
-const saveBoxes = () => store.set('current', currentBoxId);
+const isExpired = (b) => !b || (b.expires_at !== null && Date.parse(b.expires_at) <= Date.now());
 const isAdmin = () => me?.role === 'admin';
 
 function forgetBox(id) {
   mailboxes = mailboxes.filter((b) => b.id !== id);
-  if (currentBoxId === id) { currentBoxId = mailboxes[0]?.id || null; messages = []; selectedId = null; }
-  saveBoxes();
+  if (currentBoxId === id) clearScope(false);
 }
 
 function handleError(err, box) {
@@ -99,23 +97,70 @@ const initialOf = (m) => (senderOf(m).trim()[0] || '?').toUpperCase();
 
 function renderAddress() {
   const box = currentBox();
+  const live = mailboxes.filter((b) => !isExpired(b)).length;
   $('navBoxes').textContent = mailboxes.length;
-  if (!box) {
-    $('currentAddress').innerHTML = '<span class="domain">还没有邮箱，点击「新建邮箱」</span>';
-  } else {
+  $('boxCard').hidden = !box; $('allCard').hidden = !!box;
+  if (box) {
     const [local, domain] = box.address.split('@');
     $('currentAddress').innerHTML = esc(local) + `<span class="domain">@${esc(domain)}</span>`;
+  } else {
+    $('allSummary').textContent = live ? ` · ${live} 个邮箱 · ${messages.length >= 100 ? '100+' : messages.length} 封邮件` : ' · 还没有邮箱';
+    $('allHint').textContent = isAdmin() ? '汇总所有用户邮箱收到的邮件' : '汇总当前账号所有邮箱收到的邮件';
   }
+  renderScope();
   updateExpiry();
+}
+
+function renderScope() {
+  const box = currentBox();
+  $('scopeRow').innerHTML = box
+    ? `<span class="scope-chip">${icon('mail')}仅显示 <b class="mono">${esc(box.address.split('@')[0])}</b><button title="清除筛选" aria-label="清除筛选" onclick="clearScope()">${icon('x')}</button></span><button class="link-btn" onclick="clearScope()">清除筛选，查看全部</button>`
+    : `<button class="box-select" id="boxPickerButton" aria-haspopup="listbox" aria-expanded="false" onclick="toggleBoxPicker()">${icon('mail')}<span>收件邮箱：<b>全部邮箱</b></span>${icon('down', 'chev')}</button><div class="box-pop" id="boxPicker" hidden><div class="pop-search">${icon('search')}<input id="boxPickerSearch" placeholder="输入邮箱地址筛选…" aria-label="筛选邮箱" oninput="renderBoxPicker()"></div><div id="boxPickerItems" role="listbox"></div></div>`;
+  $('mailSearch').placeholder = box ? '搜索发件人或邮件内容' : '搜索发件人、邮件内容或收件邮箱';
+}
+
+function toggleBoxPicker(open) {
+  const pop = $('boxPicker');
+  if (!pop) return;
+  open ??= pop.hidden;
+  pop.hidden = !open;
+  $('boxPickerButton').setAttribute('aria-expanded', String(open));
+  if (open) { $('boxPickerSearch').value = ''; renderBoxPicker(); $('boxPickerSearch').focus(); }
+}
+
+function renderBoxPicker() {
+  const q = $('boxPickerSearch').value.trim().toLowerCase();
+  const rows = mailboxes.filter((b) => !isExpired(b) && (!q || b.address.includes(q)));
+  $('boxPickerItems').innerHTML = (q ? '' : `<div class="pop-item active" role="option" aria-selected="true" onclick="toggleBoxPicker(false)">${icon('check')}全部邮箱</div>`) +
+    (rows.length
+      ? rows.map((b) => `<button class="pop-item" role="option" aria-selected="false" onclick="switchBox('${esc(b.id)}')"><span class="mono">${esc(b.address.split('@')[0])}</span>${b.permanent ? '<em>长期</em>' : ''}<span>${b.message_count ?? ''}</span></button>`).join('')
+      : '<div class="pop-empty">没有匹配的邮箱</div>');
+}
+
+function clearScope(reload = true) {
+  currentBoxId = null;
+  messages = []; details = {}; rawCache = {}; selectedId = null; bodyTab = 'html'; lastRefresh = 0;
+  if (!reload) return;
+  renderAll(); backToList();
+  refreshInbox(false);
 }
 
 function updateExpiry() {
   const box = currentBox();
-  const left = box ? Math.max(0, Math.floor((Date.parse(box.expires_at) - Date.now()) / 1000)) : 0;
-  const badge = document.querySelector('.address-label .pill');
+  if (!box) { $('liveStatus').textContent = settings.autoRefresh ? '实时收信中' : '自动刷新已关闭'; return; }
+  const badge = $('boxCard').querySelector('.address-label .pill');
+  if (box.permanent) {
+    badge.classList.add('green');
+    badge.innerHTML = '<span class="dot" style="width:4px;height:4px"></span>可接收';
+    $('expiryTime').textContent = '长期有效 · 不会自动清理';
+    $('boxRule').textContent = '长期邮箱需要手动删除';
+    $('liveStatus').textContent = settings.autoRefresh ? '实时收信中' : '自动刷新已关闭';
+    return;
+  }
+  $('boxRule').textContent = '地址和邮件到期后自动删除';
+  const left = Math.max(0, Math.floor((Date.parse(box.expires_at) - Date.now()) / 1000));
   badge.classList.toggle('green', left > 0);
-  badge.innerHTML = '<span class="dot" style="width:4px;height:4px"></span>' + (left > 0 ? '可接收' : box ? '已到期' : '未创建');
-  if (!box) { $('expiryTime').textContent = '创建后开始计时'; $('liveStatus').textContent = '等待创建邮箱'; return; }
+  badge.innerHTML = '<span class="dot" style="width:4px;height:4px"></span>' + (left > 0 ? '可接收' : '已到期');
   if (left === 0) { $('expiryTime').textContent = '邮箱已到期，请新建邮箱'; $('liveStatus').textContent = '邮箱已到期'; return; }
   const h = Math.floor(left / 3600), m = Math.floor((left % 3600) / 60), s = left % 60;
   $('expiryTime').textContent = (h ? `${h} 小时 ${m} 分` : `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`) + ' 后自动清理';
@@ -133,25 +178,27 @@ function renderList() {
   $('mailCount').textContent = messages.length; $('allCount').textContent = messages.length;
   $('unreadCount').textContent = unread; $('navUnread').textContent = unread;
   const q = $('mailSearch').value.trim().toLowerCase();
-  const rows = messages.filter((m) => (filter !== 'unread' || !m.read) && (filter !== 'otp' || m.otp) &&
-    (!q || [m.from.name, m.from.address, m.subject, m.preview, m.otp || ''].join(' ').toLowerCase().includes(q)));
   const box = currentBox();
+  const rows = messages.filter((m) => (filter !== 'unread' || !m.read) && (filter !== 'otp' || m.otp) &&
+    (!q || [m.from.name, m.from.address, m.subject, m.preview, m.otp || '', box ? '' : m.to].join(' ').toLowerCase().includes(q)));
+  const hasBoxes = box || mailboxes.some((b) => !isExpired(b));
   $('mailItems').innerHTML = rows.length
-    ? rows.map((m) => `<button class="mail-item ${m.id === selectedId ? 'selected' : ''}" onclick="selectMessage('${esc(m.id)}')" aria-label="${esc(senderOf(m) + '：' + m.subject)}" aria-pressed="${m.id === selectedId}"><div class="mail-meta"><span class="mail-sender">${!m.read ? '<span class="unread-dot"></span>' : ''}${esc(senderOf(m))}</span><span class="mail-time" title="${esc(fullTime(m.received_at))}">${esc(timeAgo(m.received_at))}</span></div><div class="mail-subject">${esc(m.subject || '（无主题）')}</div><div class="mail-preview">${esc(m.preview)}</div>${m.otp && settings.detectOtp ? '<span class="mail-mini-tag">验证码</span>' : ''}</button>`).join('')
-    : `<div class="empty">${icon(messages.length ? 'search' : 'inbox')}<h3>${messages.length ? '没有找到符合条件的邮件' : box ? '邮箱就绪，静候来信。' : '先创建一个邮箱'}</h3><p>${messages.length ? '换个关键词或筛选条件试试。' : box ? '复制上方地址去注册，邮件到达后会自动出现在这里。' : '地址随机生成，到期自动清理。'}</p>${box ? '' : '<button class="btn primary" onclick="openCreate()">新建邮箱</button>'}</div>`;
+    ? rows.map((m) => `<button class="mail-item ${m.id === selectedId ? 'selected' : ''}" onclick="selectMessage('${esc(m.id)}')" aria-label="${esc(senderOf(m) + '：' + m.subject)}" aria-pressed="${m.id === selectedId}"><div class="mail-meta"><span class="mail-sender">${!m.read ? '<span class="unread-dot"></span>' : ''}${esc(senderOf(m))}</span><span class="mail-time" title="${esc(fullTime(m.received_at))}">${esc(timeAgo(m.received_at))}</span></div><div class="mail-subject">${esc(m.subject || '（无主题）')}</div><div class="mail-preview">${esc(m.preview)}</div><div class="mail-tags">${box ? '' : `<span class="mail-to mono">${icon('mail')}${esc(m.to.split('@')[0])}</span>`}${m.otp && settings.detectOtp ? '<span class="mail-mini-tag">验证码</span>' : ''}</div></button>`).join('')
+    : `<div class="empty">${icon(messages.length ? 'search' : 'inbox')}<h3>${messages.length ? '没有找到符合条件的邮件' : box ? '邮箱就绪，静候来信。' : hasBoxes ? '还没有收到邮件' : '先创建一个邮箱'}</h3><p>${messages.length ? '换个关键词或筛选条件试试。' : box ? '复制上方地址去注册，邮件到达后会自动出现在这里。' : hasBoxes ? '任一邮箱收到的邮件都会出现在这里。' : '可以自己填前缀，也可以随机生成。'}</p>${hasBoxes ? '' : '<button class="btn primary" onclick="openCreate()">新建邮箱</button>'}</div>`;
 }
 
 async function refreshInbox(manual = true) {
-  const box = currentBox();
-  if (!box || isExpired(box) || refreshing) { if (manual && box && isExpired(box)) toast('邮箱已到期，请新建一个邮箱'); return; }
+  const box = currentBox(), scope = currentBoxId;
+  if ((box && isExpired(box)) || refreshing) { if (manual && box && isExpired(box)) toast('邮箱已到期，请新建一个邮箱'); return; }
   refreshing = true; lastRefresh = Date.now();
   const spinner = $('refreshButton').querySelector('svg');
   spinner.classList.add('loader');
   try {
     const before = new Set(messages.map((m) => m.id));
-    const data = await api(`/mailboxes/${box.id}/messages?limit=100`);
-    if (currentBoxId !== box.id) return;
+    const data = await api('/messages?limit=100' + (scope ? '&mailbox_id=' + encodeURIComponent(scope) : ''));
+    if (currentBoxId !== scope) return;
     messages = data.messages;
+    if (!scope) renderAddress();
     const fresh = messages.filter((m) => !before.has(m.id)).length;
     lastRefresh = Date.now();
     $('listFooter').textContent = '刚刚刷新 · 外部图片与脚本默认不加载';
@@ -211,7 +258,7 @@ function renderDetail() {
   else if (bodyTab === 'html') content = `${otp}${m.html ? '<iframe class="mail-frame" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" title="邮件正文" onload="fitFrame(this)"></iframe>' : `<div class="message-plain">${esc(m.text || '（邮件没有正文）')}</div>`}`;
   else if (bodyTab === 'text') content = `${otp}<pre class="raw-mail">${esc(m.text || '（邮件没有纯文本内容）')}</pre>`;
   else content = `<pre class="raw-mail">${rawCache[summary.id] === undefined ? '正在加载源码…' : esc(rawCache[summary.id])}</pre>`;
-  $('mailDetail').innerHTML = `<div class="detail-toolbar"><button class="icon-btn mobile-back" title="返回邮件列表" aria-label="返回邮件列表" onclick="backToList()">${icon('back')}</button><div class="segment"><button class="${bodyTab === 'html' ? 'active' : ''}" onclick="setBodyTab('html')">邮件正文</button><button class="${bodyTab === 'text' ? 'active' : ''}" onclick="setBodyTab('text')">纯文本</button><button class="${bodyTab === 'source' ? 'active' : ''}" onclick="setBodyTab('source')">源码</button></div><div class="detail-tools"><button class="icon-btn" title="复制邮件正文" aria-label="复制邮件正文" onclick="copyText(details[selectedId]?.text,'邮件正文已复制')">${icon('copy')}</button><button class="icon-btn" title="删除邮件" aria-label="删除邮件" onclick="$('deleteModal').showModal()">${icon('trash')}</button></div></div><div class="detail-content"><h2 class="detail-subject">${esc(summary.subject || '（无主题）')}</h2><div class="sender-block"><div class="sender-avatar">${esc(initialOf(summary))}</div><div class="sender-info"><div class="sender-name">${esc(summary.from.name || summary.from.address)}${summary.from.name ? `<span>&lt;${esc(summary.from.address)}&gt;</span>` : ''}</div><div class="sender-to">发送至 ${esc(box?.address || summary.to)}</div></div><div class="sender-date">${esc(fullTime(summary.received_at))}</div></div>${content}</div><div class="mail-bottom"><span>${icon('shield')}外部资源已禁用</span><span>${(summary.size / 1024).toFixed(1)} KB</span></div>`;
+  $('mailDetail').innerHTML = `<div class="detail-toolbar"><button class="icon-btn mobile-back" title="返回邮件列表" aria-label="返回邮件列表" onclick="backToList()">${icon('back')}</button><div class="segment"><button class="${bodyTab === 'html' ? 'active' : ''}" onclick="setBodyTab('html')">邮件正文</button><button class="${bodyTab === 'text' ? 'active' : ''}" onclick="setBodyTab('text')">纯文本</button><button class="${bodyTab === 'source' ? 'active' : ''}" onclick="setBodyTab('source')">源码</button></div><div class="detail-tools"><button class="icon-btn" title="复制邮件正文" aria-label="复制邮件正文" onclick="copyText(details[selectedId]?.text,'邮件正文已复制')">${icon('copy')}</button><button class="icon-btn" title="删除邮件" aria-label="删除邮件" onclick="$('deleteModal').showModal()">${icon('trash')}</button></div></div><div class="detail-content"><h2 class="detail-subject">${esc(summary.subject || '（无主题）')}</h2><div class="sender-block"><div class="sender-avatar">${esc(initialOf(summary))}</div><div class="sender-info"><div class="sender-name">${esc(summary.from.name || summary.from.address)}${summary.from.name ? `<span>&lt;${esc(summary.from.address)}&gt;</span>` : ''}</div><div class="sender-to">发送至 ${esc(summary.to)}</div></div><div class="sender-date">${esc(fullTime(summary.received_at))}</div></div>${content}</div><div class="mail-bottom"><span>${icon('shield')}外部资源已禁用</span><span>${(summary.size / 1024).toFixed(1)} KB</span></div>`;
   const frame = $('mailDetail').querySelector('.mail-frame');
   if (frame && m) frame.srcdoc = frameDoc(m.html);
 }
@@ -219,7 +266,7 @@ function renderDetail() {
 async function deleteMessage() {
   const box = currentBox(); const id = selectedId;
   $('deleteModal').close();
-  if (!box || !id) return;
+  if (!id) return;
   try {
     await api('/messages/' + id, { method: 'DELETE' });
     messages = messages.filter((m) => m.id !== id); delete details[id];
@@ -231,8 +278,8 @@ function fillDomainSelect(select, value) {
   select.innerHTML = config.domains.map((d) => `<option ${d === value ? 'selected' : ''}>${esc(d)}</option>`).join('');
 }
 function fillTtlSelect(select, value) {
-  const options = [...new Set([1, config.default_ttl_hours, 24, 72].filter((h) => h <= config.max_ttl_hours))].sort((a, b) => a - b);
-  select.innerHTML = options.map((h) => `<option value="${h}" ${h === value ? 'selected' : ''}>${TTL_LABELS[h] || h + ' 小时'}</option>`).join('');
+  const options = [...[...new Set([1, config.default_ttl_hours, 24, 72].filter((h) => h <= config.max_ttl_hours))].sort((a, b) => a - b), 'permanent'];
+  select.innerHTML = options.map((h) => `<option value="${h}" ${String(h) === String(value) ? 'selected' : ''}>${TTL_LABELS[h] || h + ' 小时'}</option>`).join('');
 }
 
 function openCreate() {
@@ -256,7 +303,8 @@ $('createForm').addEventListener('submit', async (e) => {
   submit.disabled = true;
   try {
     const local = $('createLocal').value.trim();
-    const body = { domain: $('createDomain').value, ttl_hours: Number($('createTtl').value), ...(local ? { local_part: local } : {}) };
+    const ttl = $('createTtl').value;
+    const body = { domain: $('createDomain').value, ...(ttl === 'permanent' ? { permanent: true } : { ttl_hours: Number(ttl) }), ...(local ? { local_part: local } : {}) };
     const box = await api('/mailboxes', { method: 'POST', body });
     mailboxes.unshift(box);
     $('createModal').close();
@@ -271,10 +319,10 @@ $('createForm').addEventListener('submit', async (e) => {
 
 function switchBox(id) {
   if (!mailboxes.some((b) => b.id === id)) return;
-  currentBoxId = id; saveBoxes();
+  currentBoxId = id; lastRefresh = 0;
   messages = []; details = {}; rawCache = {}; selectedId = null; bodyTab = 'html';
   $('mailSearch').value = '';
-  setFilter('all'); renderAddress(); renderDetail(); backToList();
+  setFilter('all'); renderAddress(); renderList(); renderDetail(); backToList();
   navigate('inbox');
   refreshInbox(false);
 }
@@ -292,20 +340,20 @@ async function loadBoxes() {
     mailboxes = (await api('/mailboxes')).mailboxes;
     boxStats = Object.fromEntries(mailboxes.map((b) => [b.id, b]));
   } catch (err) { if (err.status !== 401) handleError(err); return; }
-  if (!currentBox()) { currentBoxId = mailboxes[0]?.id || null; saveBoxes(); messages = []; selectedId = null; renderList(); renderDetail(); }
+  if (currentBoxId && !currentBox()) { clearScope(false); renderList(); renderDetail(); }
   renderAddress(); renderBoxes();
 }
 
 function renderBoxes() {
   const admin = isAdmin();
   $('boxesTitle').textContent = admin ? '全部邮箱' : '我的邮箱';
-  $('boxNotice').textContent = admin ? '管理员可以看到所有用户的邮箱和邮件；「归属」列显示创建者。' : '这里列出当前账号的全部邮箱，包括 AI 用你的 API Key 创建的邮箱。';
+  $('boxNotice').textContent = admin ? '管理员可以看到所有用户的邮箱和邮件；「归属」列显示创建者。' : '这里列出当前账号的全部邮箱，包括 AI 用你的 API Key 创建的邮箱。点「只看此邮箱」进入收件箱只看它的邮件，清除筛选后回到全部。';
   $('boxHead').innerHTML = `<tr><th>邮箱地址</th>${admin ? '<th>归属</th>' : ''}<th>来源</th><th>状态</th><th>邮件</th><th>到期时间</th><th></th></tr>`;
   $('statBoxes').innerHTML = mailboxes.filter((b) => !isExpired(b)).length + '<span>个</span>';
   $('statMails').innerHTML = mailboxes.reduce((n, b) => n + (boxStats[b.id]?.message_count || 0), 0) + '<span>封</span>';
-  $('statTtl').innerHTML = esc(settings.ttl) + '<span>小时</span>';
+  $('statTtl').innerHTML = settings.ttl === 'permanent' ? '长期' : esc(settings.ttl) + '<span>小时</span>';
   $('boxRows').innerHTML = mailboxes.length
-    ? mailboxes.map((b) => { const s = boxStats[b.id]; const expired = isExpired(b); return `<tr><td><div class="box-mail">${icon('mail')}<span class="mono">${esc(b.address)}</span>${b.id === currentBoxId ? '<span class="pill blue" style="font-size:8px">当前</span>' : ''}</div></td>${admin ? `<td>${esc(b.owner || '—')}</td>` : ''}<td><span class="pill">${b.source === 'api' ? 'API / AI' : '网页'}</span></td><td><span class="pill ${expired ? '' : 'green'}"><span class="dot" style="width:4px;height:4px"></span>${expired ? '已过期' : '可接收'}</span></td><td>${s ? s.message_count + ' 封' : '—'}</td><td class="muted">${esc(fullTime(b.expires_at))}</td><td><div class="box-actions"><button class="btn" onclick="switchBox('${esc(b.id)}')">打开收件箱${icon('chevron', 'icon')}</button><button class="icon-btn" title="删除邮箱" aria-label="删除邮箱" onclick="deleteBox('${esc(b.id)}')">${icon('trash')}</button></div></td></tr>`; }).join('')
+    ? mailboxes.map((b) => { const s = boxStats[b.id]; const expired = isExpired(b); return `<tr><td><div class="box-mail">${icon('mail')}<span class="mono">${esc(b.address)}</span>${b.id === currentBoxId ? '<span class="pill blue" style="font-size:8px">当前</span>' : ''}</div></td>${admin ? `<td>${esc(b.owner || '—')}</td>` : ''}<td><span class="pill">${b.source === 'api' ? 'API / AI' : '网页'}</span></td><td><span class="pill ${expired ? '' : 'green'}"><span class="dot" style="width:4px;height:4px"></span>${expired ? '已过期' : '可接收'}</span></td><td>${s ? s.message_count + ' 封' : '—'}</td><td class="muted">${b.permanent ? '<span class="pill blue">长期 · 不自动清理</span>' : esc(fullTime(b.expires_at))}</td><td><div class="box-actions"><button class="btn" onclick="switchBox('${esc(b.id)}')">只看此邮箱${icon('chevron', 'icon')}</button><button class="icon-btn" title="删除邮箱" aria-label="删除邮箱" onclick="deleteBox('${esc(b.id)}')">${icon('trash')}</button></div></td></tr>`; }).join('')
     : `<tr><td colspan="${admin ? 7 : 6}" class="muted" style="text-align:center;padding:28px">还没有邮箱。<button class="btn" onclick="openCreate()">新建邮箱</button></td></tr>`;
 }
 
@@ -396,7 +444,8 @@ async function logout() {
 }
 function enterApp(user) {
   me = user;
-  if (store.get('user', null) !== user.id) { currentBoxId = null; store.set('user', user.id); saveBoxes(); }
+  if (store.get('user', null) !== user.id) store.set('user', user.id);
+  currentBoxId = null; messages = []; details = {}; selectedId = null;
   $('loginView').hidden = true; $('appView').hidden = false;
   $('profileAvatar').textContent = (user.username[0] || '?').toUpperCase();
   $('profileName').innerHTML = esc(user.username) + (isAdmin() ? '<span class="pill blue role-pill">管理员</span>' : '');
@@ -451,7 +500,7 @@ async function saveSettings() {
     catch (err) { if (err instanceof ApiError && err.code === 'invalid_mailbox_prefix') toast(PREFIX_RULE); else handleError(err); return; }
     $('fixedPrefix').value = mailboxPrefix || '';
   }
-  settings = { domain: $('defaultDomain').value, ttl: Number($('defaultTtl').value), autoRefresh: $('autoRefresh').getAttribute('aria-checked') === 'true', detectOtp: $('detectOtp').getAttribute('aria-checked') === 'true' };
+  settings = { domain: $('defaultDomain').value, ttl: $('defaultTtl').value === 'permanent' ? 'permanent' : Number($('defaultTtl').value), autoRefresh: $('autoRefresh').getAttribute('aria-checked') === 'true', detectOtp: $('detectOtp').getAttribute('aria-checked') === 'true' };
   store.set('settings', settings); renderList(); renderDetail(); updateExpiry(); toast('偏好已保存');
 }
 
@@ -464,15 +513,16 @@ async function boot() {
     $('statusBadge').innerHTML = '<span class="dot"></span>' + (config.domains.length ? '服务正常' : '未配置域名');
   } catch { $('statusBadge').innerHTML = '<span class="dot"></span>服务不可用'; }
   if (!config.domains.includes(settings.domain)) settings.domain = config.domains[0] || '';
-  if (settings.ttl > config.max_ttl_hours) settings.ttl = config.default_ttl_hours;
+  if (settings.ttl !== 'permanent' && !(settings.ttl <= config.max_ttl_hours)) settings.ttl = config.default_ttl_hours;
   try { enterApp((await api('/auth/me')).user); } catch { showLogin(); }
 }
 
 window.addEventListener('hashchange', () => { if (me) navigate(location.hash.slice(1) || 'inbox'); });
 document.addEventListener('keydown', (e) => {
   if (e.key === '/' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName) && !document.querySelector('dialog[open]')) { e.preventDefault(); navigate('inbox'); backToList(); $('mailSearch').focus(); }
-  if (e.key === 'Escape') toggleSidebar(false);
+  if (e.key === 'Escape') { toggleSidebar(false); toggleBoxPicker(false); }
 });
+document.addEventListener('click', (e) => { if ($('boxPicker') && !$('boxPicker').hidden && !e.target.closest('#boxPicker, #boxPickerButton')) toggleBoxPicker(false); });
 document.querySelectorAll('dialog').forEach((d) => d.addEventListener('click', (e) => { const r = d.getBoundingClientRect(); if (e.target === d && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) d.close(); }));
 setInterval(() => {
   updateExpiry();

@@ -35,10 +35,15 @@ interface MessageRow {
 const WORDS = ["maple", "orbit", "moss", "cloud", "pebble", "luna", "fern", "breeze", "river", "cedar", "ember", "tide"];
 const SUMMARY_COLUMNS =
   "id, mailbox_id, from_address, from_name, to_address, subject, substr(text, 1, 400) AS text, NULL AS html, otp, size, received_at, read_at";
+const JOINED_SUMMARY_COLUMNS =
+  "messages.id, messages.mailbox_id, from_address, from_name, to_address, subject, substr(messages.text, 1, 400) AS text, NULL AS html, otp, size, received_at, read_at";
 const DETAIL_COLUMNS =
   "id, mailbox_id, from_address, from_name, to_address, subject, text, html, otp, size, received_at, read_at";
 
 const iso = (ms: number) => new Date(ms).toISOString();
+
+/** expires_at of a long-term mailbox: far enough away that every "still live" check keeps passing. */
+export const PERMANENT_EXPIRES_AT = Date.UTC(9999, 11, 31);
 
 export function mailboxView(row: MailboxRow) {
   return {
@@ -47,7 +52,8 @@ export function mailboxView(row: MailboxRow) {
     owner: row.owner_name ?? null,
     source: row.source,
     created_at: iso(row.created_at),
-    expires_at: iso(row.expires_at),
+    expires_at: row.expires_at >= PERMANENT_EXPIRES_AT ? null : iso(row.expires_at),
+    permanent: row.expires_at >= PERMANENT_EXPIRES_AT,
     ...(row.message_count !== undefined ? { message_count: row.message_count } : {}),
     ...(row.unread_count !== undefined ? { unread_count: row.unread_count } : {}),
   };
@@ -93,6 +99,7 @@ export interface CreateMailboxInput {
   domain?: string;
   ttl_hours?: number;
   local_part?: string;
+  permanent?: boolean;
 }
 
 const LOCAL_PART = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/;
@@ -139,14 +146,17 @@ export async function createMailbox(env: Env, principal: Principal | null, input
   if (!config.domains.length) throw new HttpError(500, "no_domain", "No receiving domain is configured");
   const domain = (input.domain || config.domains[0]).toLowerCase();
   if (!config.domains.includes(domain)) throw new HttpError(400, "invalid_domain", `Domain must be one of: ${config.domains.join(", ")}`);
-  const ttl = input.ttl_hours === undefined ? config.defaultTtlHours : Number(input.ttl_hours);
+  if (input.permanent !== undefined && typeof input.permanent !== "boolean") {
+    throw new HttpError(400, "invalid_permanent", "permanent must be a boolean");
+  }
+  const ttl = input.ttl_hours === undefined || input.permanent ? config.defaultTtlHours : Number(input.ttl_hours);
   if (!Number.isFinite(ttl) || ttl <= 0 || ttl > config.maxTtlHours) {
     throw new HttpError(400, "invalid_ttl", `ttl_hours must be between 0 and ${config.maxTtlHours}`);
   }
   const owner = p.userId;
   const source = p.via === "key" ? "api" : "web";
   const now = Date.now();
-  const expires = now + Math.round(ttl * 3600_000);
+  const expires = input.permanent ? PERMANENT_EXPIRES_AT : now + Math.round(ttl * 3600_000);
   const insert = async (address: string) => {
     const row: MailboxRow = {
       id: "mb_" + randomString(16),
@@ -263,6 +273,25 @@ export async function listMessages(env: Env, principal: Principal | null, mailbo
     `SELECT ${SUMMARY_COLUMNS} FROM messages WHERE mailbox_id = ?${sql} ORDER BY received_at DESC LIMIT ?`,
   )
     .bind(mailboxId, ...params, Math.min(Math.max(limit, 1), 100))
+    .all<MessageRow>();
+  return results.map(messageSummary);
+}
+
+/** Mail across every live mailbox the principal can see, newest first; optionally one mailbox only. */
+export async function listAllMessages(
+  env: Env,
+  principal: Principal | null,
+  filter: MessageFilter & { mailbox_id?: string } = {},
+  limit = 50,
+) {
+  const p = requireAuth(principal);
+  if (filter.mailbox_id) return listMessages(env, p, filter.mailbox_id, filter, limit);
+  const { sql, params } = filterSql(filter);
+  const scope = p.role === "admin" ? "" : " AND mailboxes.owner = ?";
+  const { results } = await env.DB.prepare(
+    `SELECT ${JOINED_SUMMARY_COLUMNS} FROM messages JOIN mailboxes ON mailboxes.id = messages.mailbox_id WHERE mailboxes.expires_at > ?${scope}${sql} ORDER BY messages.received_at DESC LIMIT ?`,
+  )
+    .bind(Date.now(), ...(p.role === "admin" ? [] : [p.userId]), ...params, Math.min(Math.max(limit, 1), 100))
     .all<MessageRow>();
   return results.map(messageSummary);
 }
