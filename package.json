@@ -8,6 +8,7 @@
   "scripts": {
     "dev": "wrangler dev",
     "db:migrate:local": "wrangler d1 migrations apply fleeting-email --local",
+    "config:production": "node scripts/production-config.mjs",
     "db:migrate:remote": "wrangler d1 migrations apply DB --remote -c wrangler.production.jsonc",
     "deploy": "wrangler deploy -c wrangler.production.jsonc",
     "typecheck": "tsc -p .",

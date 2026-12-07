@@ -63,6 +63,20 @@ You need a Cloudflare account and a domain whose DNS is on Cloudflare (a subdoma
 6. In the Cloudflare dashboard → your domain → **Email** → **Email Routing**: enable it (this adds the MX/SPF records), then under **Routing rules** set the **Catch-all address** action to **Send to a Worker** → `fleeting-email`.
 7. Optional: add a custom domain for the Worker (Workers → fleeting-email → Settings → Domains & Routes), e.g. `inbox.example.com`.
 
+### Automatic deploys from GitHub
+
+`.github/workflows/deploy.yml` runs the checks, applies the remote D1 migrations and deploys on every push to `main` (or by hand from the Actions tab). It writes `wrangler.production.jsonc` from repository secrets (Settings → Secrets and variables → Actions), so no deployment values live in the repo; it skips the deploy while any required secret is missing.
+
+| Secret | Required | Value |
+| --- | --- | --- |
+| `CLOUDFLARE_API_TOKEN` | yes | API token with Workers Scripts: Edit, D1: Edit, Account Settings: Read, Zone: Read and Workers Routes: Edit |
+| `CLOUDFLARE_ACCOUNT_ID` | yes | Your Cloudflare account id |
+| `D1_DATABASE_ID` | yes | `database_id` from `wrangler d1 create` |
+| `MAIL_DOMAINS` | yes | Receiving domain(s), comma-separated |
+| `APP_HOSTNAME` | no | Custom domain for the web UI |
+
+`ADMIN_USERNAME` / `ADMIN_PASSWORD` stay Worker secrets (step 4); deploys keep them. Locally, `npm run config:production` with the same variables writes the same file; it refuses to replace an existing one unless you add `-- --force`.
+
 ### Configuration
 
 | Name | Kind | Default | Meaning |
