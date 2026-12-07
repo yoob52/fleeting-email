@@ -282,7 +282,7 @@ async function deleteMessage() {
     await api('/messages/' + id, { method: 'DELETE' });
     messages = messages.filter((m) => m.id !== id); delete details[id];
     if (selectedId === id) { selectedId = null; backToList(); }
-    renderList(); renderDetail(); toast('邮件已删除');
+    renderAll(); toast('邮件已删除');
   } catch (err) { handleError(err, box); }
 }
 
