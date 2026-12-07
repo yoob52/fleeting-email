@@ -75,7 +75,7 @@ You need a Cloudflare account and a domain whose DNS is on Cloudflare (a subdoma
 | `MAIL_DOMAINS` | yes | Receiving domain(s), comma-separated |
 | `APP_HOSTNAME` | no | Custom domain for the web UI |
 
-`ADMIN_USERNAME` / `ADMIN_PASSWORD` stay Worker secrets (step 4); deploys keep them. Locally, `npm run config:production` with the same variables writes the same file.
+`ADMIN_USERNAME` / `ADMIN_PASSWORD` stay Worker secrets (step 4); deploys keep them. Locally, `npm run config:production` with the same variables writes the same file; it refuses to replace an existing one unless you add `-- --force`.
 
 ### Configuration
 

@@ -41,7 +41,11 @@ jobs:
       - name: Checkout
         env:
           TOKEN: ${{ github.token }}
-        run: git clone --depth 1 --branch "${{ github.ref_name }}" "https://x-access-token:${TOKEN}@github.com/${{ github.repository }}.git" .
+        # Fetch the exact commit of this run, so re-running an older run never deploys a newer tip.
+        run: |
+          git clone --depth 1 --no-checkout --branch "${{ github.ref_name }}" "https://x-access-token:${TOKEN}@github.com/${{ github.repository }}.git" .
+          git fetch --depth 1 origin "$GITHUB_SHA"
+          git checkout --detach "$GITHUB_SHA"
       - uses: actions/setup-node@v5
         with:
           node-version: 22

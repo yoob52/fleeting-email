@@ -1,6 +1,6 @@
 // Writes wrangler.production.jsonc (gitignored) from wrangler.jsonc plus deployment values in env vars,
 // so the public repo never holds the real database id or domains.
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
 const required = (name) => {
   const value = process.env[name]?.trim();
@@ -10,6 +10,12 @@ const required = (name) => {
   }
   return value;
 };
+
+const OUTPUT = "wrangler.production.jsonc";
+if (existsSync(OUTPUT) && !process.argv.includes("--force")) {
+  console.error(`${OUTPUT} already exists; pass --force to overwrite it`);
+  process.exit(1);
+}
 
 const databaseId = required("D1_DATABASE_ID");
 const mailDomains = required("MAIL_DOMAINS");
@@ -27,5 +33,5 @@ if (appHostname) config.routes = [{ pattern: appHostname, custom_domain: true }]
 config.d1_databases = config.d1_databases.map((db) => (db.binding === "DB" ? { ...db, database_id: databaseId } : db));
 config.vars = { ...config.vars, DOMAINS: mailDomains };
 
-writeFileSync("wrangler.production.jsonc", JSON.stringify(config, null, 2) + "\n");
-console.log("Wrote wrangler.production.jsonc");
+writeFileSync(OUTPUT, JSON.stringify(config, null, 2) + "\n");
+console.log(`Wrote ${OUTPUT}`);
