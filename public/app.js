@@ -19,6 +19,7 @@ let messages = [];
 let details = {};
 let selectedId = null, filter = 'all', bodyTab = 'html', connectTab = 'mcp';
 let toastTimer, lastRefresh = 0, refreshing = false, rawCache = {};
+let deleteTargetId = null;
 let inboxEpoch = 0; // bumped whenever the inbox's account or mailbox scope changes, so stale responses are dropped
 
 class ApiError extends Error { constructor(status, code, message) { super(message); this.status = status; this.code = code; } }
@@ -40,7 +41,9 @@ const isAdmin = () => me?.role === 'admin';
 
 function forgetBox(id) {
   mailboxes = mailboxes.filter((b) => b.id !== id);
-  if (currentBoxId === id) clearScope(false);
+  if (currentBoxId === id) { clearScope(false); setTimeout(() => refreshInbox(false)); return; }
+  messages = messages.filter((m) => m.mailbox_id !== id);
+  if (selectedId && !messages.some((m) => m.id === selectedId)) selectedId = null;
 }
 
 function handleError(err, box) {
@@ -265,19 +268,21 @@ function renderDetail() {
   else if (bodyTab === 'html') content = `${otp}${m.html ? '<iframe class="mail-frame" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" title="邮件正文" onload="fitFrame(this)"></iframe>' : `<div class="message-plain">${esc(m.text || '（邮件没有正文）')}</div>`}`;
   else if (bodyTab === 'text') content = `${otp}<pre class="raw-mail">${esc(m.text || '（邮件没有纯文本内容）')}</pre>`;
   else content = `<pre class="raw-mail">${rawCache[summary.id] === undefined ? '正在加载源码…' : esc(rawCache[summary.id])}</pre>`;
-  $('mailDetail').innerHTML = `<div class="detail-toolbar"><button class="icon-btn mobile-back" title="返回邮件列表" aria-label="返回邮件列表" onclick="backToList()">${icon('back')}</button><div class="segment"><button class="${bodyTab === 'html' ? 'active' : ''}" onclick="setBodyTab('html')">邮件正文</button><button class="${bodyTab === 'text' ? 'active' : ''}" onclick="setBodyTab('text')">纯文本</button><button class="${bodyTab === 'source' ? 'active' : ''}" onclick="setBodyTab('source')">源码</button></div><div class="detail-tools"><button class="icon-btn" title="复制邮件正文" aria-label="复制邮件正文" onclick="copyText(details[selectedId]?.text,'邮件正文已复制')">${icon('copy')}</button><button class="icon-btn" title="删除邮件" aria-label="删除邮件" onclick="$('deleteModal').showModal()">${icon('trash')}</button></div></div><div class="detail-content"><h2 class="detail-subject">${esc(summary.subject || '（无主题）')}</h2><div class="sender-block"><div class="sender-avatar">${esc(initialOf(summary))}</div><div class="sender-info"><div class="sender-name">${esc(summary.from.name || summary.from.address)}${summary.from.name ? `<span>&lt;${esc(summary.from.address)}&gt;</span>` : ''}</div><div class="sender-to">发送至 ${esc(summary.to)}</div></div><div class="sender-date">${esc(fullTime(summary.received_at))}</div></div>${content}</div><div class="mail-bottom"><span>${icon('shield')}外部资源已禁用</span><span>${(summary.size / 1024).toFixed(1)} KB</span></div>`;
+  $('mailDetail').innerHTML = `<div class="detail-toolbar"><button class="icon-btn mobile-back" title="返回邮件列表" aria-label="返回邮件列表" onclick="backToList()">${icon('back')}</button><div class="segment"><button class="${bodyTab === 'html' ? 'active' : ''}" onclick="setBodyTab('html')">邮件正文</button><button class="${bodyTab === 'text' ? 'active' : ''}" onclick="setBodyTab('text')">纯文本</button><button class="${bodyTab === 'source' ? 'active' : ''}" onclick="setBodyTab('source')">源码</button></div><div class="detail-tools"><button class="icon-btn" title="复制邮件正文" aria-label="复制邮件正文" onclick="copyText(details[selectedId]?.text,'邮件正文已复制')">${icon('copy')}</button><button class="icon-btn" title="删除邮件" aria-label="删除邮件" onclick="deleteTargetId = selectedId; $('deleteModal').showModal()">${icon('trash')}</button></div></div><div class="detail-content"><h2 class="detail-subject">${esc(summary.subject || '（无主题）')}</h2><div class="sender-block"><div class="sender-avatar">${esc(initialOf(summary))}</div><div class="sender-info"><div class="sender-name">${esc(summary.from.name || summary.from.address)}${summary.from.name ? `<span>&lt;${esc(summary.from.address)}&gt;</span>` : ''}</div><div class="sender-to">发送至 ${esc(summary.to)}</div></div><div class="sender-date">${esc(fullTime(summary.received_at))}</div></div>${content}</div><div class="mail-bottom"><span>${icon('shield')}外部资源已禁用</span><span>${(summary.size / 1024).toFixed(1)} KB</span></div>`;
   const frame = $('mailDetail').querySelector('.mail-frame');
   if (frame && m) frame.srcdoc = frameDoc(m.html);
 }
 
 async function deleteMessage() {
-  const box = currentBox(); const id = selectedId;
+  const box = currentBox(); const id = deleteTargetId;
+  deleteTargetId = null;
   $('deleteModal').close();
   if (!id) return;
   try {
     await api('/messages/' + id, { method: 'DELETE' });
     messages = messages.filter((m) => m.id !== id); delete details[id];
-    selectedId = null; backToList(); renderList(); renderDetail(); toast('邮件已删除');
+    if (selectedId === id) { selectedId = null; backToList(); }
+    renderList(); renderDetail(); toast('邮件已删除');
   } catch (err) { handleError(err, box); }
 }
 
