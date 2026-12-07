@@ -27,13 +27,14 @@ export const TOOLS = [
     name: "create_mailbox",
     title: "Create mailbox",
     description:
-      "Create a new receive-only email address. Pass local_part to choose the name, otherwise it is random; when the user has a fixed prefix it is put first (prefix.local_part or prefix.random). Returns its mailbox_id, address and expiry.",
+      "Create a new receive-only email address. Pass local_part to choose the name, otherwise it is random; when the user has a fixed prefix it is put first (prefix.local_part or prefix.random). Set permanent for a long-term mailbox that never expires. Returns its mailbox_id, address and expiry (null when permanent).",
     inputSchema: {
       type: "object",
       properties: {
         local_part: { type: "string", description: "Name before @ (a-z, 0-9, . _ -), after the user's fixed prefix if set; fails if the address is taken" },
         domain: { type: "string", description: "Receiving domain; defaults to the first configured domain" },
         ttl_hours: { type: "number", description: "Hours until the mailbox and its mail are deleted" },
+        permanent: { type: "boolean", description: "Keep the mailbox until it is deleted; ignores ttl_hours" },
       },
     },
   },
