@@ -114,6 +114,9 @@ function renderAddress() {
 
 function renderScope() {
   const box = currentBox();
+  const key = box ? box.id : 'all';
+  if ($('scopeRow').dataset.scope === key) { if ($('boxPicker') && !$('boxPicker').hidden) renderBoxPicker(); return; }
+  $('scopeRow').dataset.scope = key;
   $('scopeRow').innerHTML = box
     ? `<span class="scope-chip">${icon('mail')}仅显示 <b class="mono">${esc(box.address.split('@')[0])}</b><button title="清除筛选" aria-label="清除筛选" onclick="clearScope()">${icon('x')}</button></span><button class="link-btn" onclick="clearScope()">清除筛选，查看全部</button>`
     : `<button class="box-select" id="boxPickerButton" aria-haspopup="listbox" aria-expanded="false" onclick="toggleBoxPicker()">${icon('mail')}<span>收件邮箱：<b>全部邮箱</b></span>${icon('down', 'chev')}</button><div class="box-pop" id="boxPicker" hidden><div class="pop-search">${icon('search')}<input id="boxPickerSearch" placeholder="输入邮箱地址筛选…" aria-label="筛选邮箱" oninput="renderBoxPicker()"></div><div id="boxPickerItems" role="listbox"></div></div>`;
@@ -132,9 +135,11 @@ function toggleBoxPicker(open) {
 function renderBoxPicker() {
   const q = $('boxPickerSearch').value.trim().toLowerCase();
   const rows = mailboxes.filter((b) => !isExpired(b) && (!q || b.address.includes(q)));
+  const counts = {};
+  messages.forEach((m) => (counts[m.mailbox_id] = (counts[m.mailbox_id] || 0) + 1));
   $('boxPickerItems').innerHTML = (q ? '' : `<div class="pop-item active" role="option" aria-selected="true" onclick="toggleBoxPicker(false)">${icon('check')}全部邮箱</div>`) +
     (rows.length
-      ? rows.map((b) => `<button class="pop-item" role="option" aria-selected="false" onclick="switchBox('${esc(b.id)}')"><span class="mono">${esc(b.address.split('@')[0])}</span>${b.permanent ? '<em>长期</em>' : ''}<span>${b.message_count ?? ''}</span></button>`).join('')
+      ? rows.map((b) => `<button class="pop-item" role="option" aria-selected="false" onclick="switchBox('${esc(b.id)}')"><span class="mono">${esc(b.address.split('@')[0])}</span>${b.permanent ? '<em>长期</em>' : ''}<span>${counts[b.id] || 0}</span></button>`).join('')
       : '<div class="pop-empty">没有匹配的邮箱</div>');
 }
 
