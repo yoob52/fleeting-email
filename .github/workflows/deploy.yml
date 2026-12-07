@@ -31,7 +31,8 @@ jobs:
           fi
   deploy:
     needs: secrets
-    if: needs.secrets.outputs.ready == 'true'
+    # Only main is deployed, also for manual runs.
+    if: github.ref == 'refs/heads/main' && needs.secrets.outputs.ready == 'true'
     runs-on: ubuntu-latest
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -41,9 +42,10 @@ jobs:
       - name: Checkout
         env:
           TOKEN: ${{ github.token }}
+          REF: ${{ github.ref_name }}
         # Fetch the exact commit of this run, so re-running an older run never deploys a newer tip.
         run: |
-          git clone --depth 1 --no-checkout --branch "${{ github.ref_name }}" "https://x-access-token:${TOKEN}@github.com/${{ github.repository }}.git" .
+          git clone --depth 1 --no-checkout --branch "$REF" "https://x-access-token:${TOKEN}@github.com/${{ github.repository }}.git" .
           git fetch --depth 1 origin "$GITHUB_SHA"
           git checkout --detach "$GITHUB_SHA"
       - uses: actions/setup-node@v5
