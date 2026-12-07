@@ -19,6 +19,7 @@ let messages = [];
 let details = {};
 let selectedId = null, filter = 'all', bodyTab = 'html', connectTab = 'mcp';
 let toastTimer, lastRefresh = 0, refreshing = false, rawCache = {};
+let inboxEpoch = 0; // bumped whenever the inbox's account or mailbox scope changes, so stale responses are dropped
 
 class ApiError extends Error { constructor(status, code, message) { super(message); this.status = status; this.code = code; } }
 
@@ -138,7 +139,7 @@ function renderBoxPicker() {
 }
 
 function clearScope(reload = true) {
-  currentBoxId = null;
+  currentBoxId = null; inboxEpoch++;
   messages = []; details = {}; rawCache = {}; selectedId = null; bodyTab = 'html'; lastRefresh = 0;
   if (!reload) return;
   renderAll(); backToList();
@@ -188,7 +189,7 @@ function renderList() {
 }
 
 async function refreshInbox(manual = true) {
-  const box = currentBox(), scope = currentBoxId;
+  const box = currentBox(), scope = currentBoxId, epoch = inboxEpoch;
   if ((box && isExpired(box)) || refreshing) { if (manual && box && isExpired(box)) toast('邮箱已到期，请新建一个邮箱'); return; }
   refreshing = true; lastRefresh = Date.now();
   const spinner = $('refreshButton').querySelector('svg');
@@ -196,8 +197,9 @@ async function refreshInbox(manual = true) {
   try {
     const before = new Set(messages.map((m) => m.id));
     const data = await api('/messages?limit=100' + (scope ? '&mailbox_id=' + encodeURIComponent(scope) : ''));
-    if (currentBoxId !== scope) return;
+    if (inboxEpoch !== epoch) return;
     messages = data.messages;
+    if (selectedId && !messages.some((m) => m.id === selectedId)) { selectedId = null; backToList(); renderDetail(); }
     if (!scope) renderAddress();
     const fresh = messages.filter((m) => !before.has(m.id)).length;
     lastRefresh = Date.now();
@@ -319,7 +321,7 @@ $('createForm').addEventListener('submit', async (e) => {
 
 function switchBox(id) {
   if (!mailboxes.some((b) => b.id === id)) return;
-  currentBoxId = id; lastRefresh = 0;
+  currentBoxId = id; lastRefresh = 0; inboxEpoch++;
   messages = []; details = {}; rawCache = {}; selectedId = null; bodyTab = 'html';
   $('mailSearch').value = '';
   setFilter('all'); renderAddress(); renderList(); renderDetail(); backToList();
@@ -445,7 +447,7 @@ async function logout() {
 function enterApp(user) {
   me = user;
   if (store.get('user', null) !== user.id) store.set('user', user.id);
-  currentBoxId = null; messages = []; details = {}; selectedId = null;
+  currentBoxId = null; messages = []; details = {}; selectedId = null; inboxEpoch++;
   $('loginView').hidden = true; $('appView').hidden = false;
   $('profileAvatar').textContent = (user.username[0] || '?').toUpperCase();
   $('profileName').innerHTML = esc(user.username) + (isAdmin() ? '<span class="pill blue role-pill">管理员</span>' : '');
